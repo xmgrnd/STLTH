@@ -1,1 +1,35 @@
-#placeholder
+Vagrant.configure("2") do |config|
+    Vagrant.require_version ">= 2.4.9"
+
+    #Global settings for every machine
+    config.vm.provider "virtualbox" do |vb|
+        vb.memory = "1024"
+        vb.cpus = 1
+        vb.gui = false
+    end
+
+    #Ubuntu Server 24.04 config
+    config.vm.define "ubuntu" do |ubuntu|
+        ubuntu.vm.box = "bento/ubuntu-24.04"
+        ubuntu.vm.hostname = "vpnbox-ubuntuServer"
+        ubuntu.vm.network "private_network", ip: "192.168.56.10"
+        ubuntu.vm.post_up_message = "Ubuntu is up!"
+    end
+
+    #Debian 12 Bookworm config
+    config.vm.define "debian" do |debian|
+        debian.vm.box = "debian/bookworm64"
+        debian.vm.hostname = "vpnbox-debian"
+        debian.vm.network "private_network", ip: "192.168.56.11"
+        debian.vm.post_up_message = "Debian is up!"
+    end
+
+    #Rocky Linux 10 config
+    config.vm.define "rocky" do |rocky|
+        rocky.vm.box = "rockylinux-10"
+        rocky.vm.box_url = "https://dl.rockylinux.org/pub/rocky/10/images/x86_64/Rocky-10-Vagrant-Vbox.latest.x86_64.vagrant.virtualbox.box"
+        rocky.vm.hostname = "vpnbox-rocky"
+        rocky.vm.network "private_network", ip: "192.168.56.12"
+        rocky.vm.post_up_message = "Rocky is up!"
+    end
+end
