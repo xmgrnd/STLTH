@@ -112,12 +112,12 @@ PUBLIC_KEY=$(cat /etc/wireguard/publickey) || error_exit "due to a Wireguard pub
 OUTPUT_INTERFACE=$(ip route | awk '/^default/ {print $5}' | head -n 1) || error_exit "due to a default network interface read fail."
 PUBLIC_ADDRESS=$(curl -s -4 ifconfig.me) || PUBLIC_ADDRESS="Unable to retrieve public IP address"
 
-while [[ ! "$TUUNEL_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$ ]]; do
-    read -p "> Enter the server's private tunnel IPv4 address (Default: 10.0.0.253/30): " TUUNEL_IP
-    if [ -z "$TUUNEL_IP" ]; then
-        TUUNEL_IP="10.0.0.253/30"
-        log "Using default tunnel IP: $TUUNEL_IP"
-    else
+while [[ ! "$TUNNEL_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$ ]]; do
+    read -p "> Enter the server's private tunnel IPv4 address (Default: 10.0.0.253/30): " TUNNEL_IP
+    if [ -z "$TUNNEL_IP" ]; then
+        TUNNEL_IP="10.0.0.253/30"
+        log "Using default tunnel IP: $TUNNEL_IP"
+    elif [[ ! "$TUNNEL_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$ ]]; then
         log "Invalid IPv4 address format. Please try again."  
     fi
 done
@@ -127,18 +127,18 @@ while [[ ! "$LISTEN_PORT" =~ ^([0-9]{1,4}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0
     if [ -z "$LISTEN_PORT" ]; then
         LISTEN_PORT="51820"
         log "Using default WireGuard listen port: $LISTEN_PORT"
-    else
+    elif [[ ! "$LISTEN_PORT" =~ ^([0-9]{1,4}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$ ]]; then
         log "Invalid port format. Please try again."
     fi
 done
 
-#
+
 #Updating config file
 cat <<EOF | sudo tee /etc/wireguard/wg0.conf > /dev/null || error_exit "due to a Wireguard configuration file write fail."
 [Interface]
 PrivateKey = $PRIVATE_KEY
 ListenPort = $LISTEN_PORT
-Address = $TUUNEL_IP
+Address = $TUNNEL_IP
 SaveConfig = true
 PostUp = iptables -A FORWARD -i %i -j ACCEPT; iptables -t nat -A POSTROUTING -o $OUTPUT_INTERFACE -j MASQUERADE;
 PostDown = iptables -D FORWARD -i %i -j ACCEPT; iptables -t nat -D POSTROUTING -o $OUTPUT_INTERFACE -j MASQUERADE;
@@ -157,16 +157,16 @@ wg-quick up wg0 > /dev/null 2>&1 || error_exit "due to a Wireguard interface act
 log "Wireguard interface has been activated successfully."
 
 #Creating JSON file with config 
-if [ -f ./wg0_server_config.json ]; then
+if [ -f ./wg0_server_info.json ]; then
      log "Wireguard configuration JSON file already exists. Purging..."
     > ./wg0_server_info.json || error_exit "due to a Wireguard configuration JSON file purge fail."
 else
-    touch ./wg0_server_config.json || error_exit "due to a JSON configuration file creation fail."
+    touch ./wg0_server_info.json || error_exit "due to a JSON configuration file creation fail."
     log "JSON configuration file created."
 fi
 
 #Appending info to json file
-cat <<EOF | sudo tee ./wg0_server_config.json > /dev/null || error_exit "due to a Wireguard configuration JSON file write fail."
+cat <<EOF | sudo tee ./wg0_server_info.json > /dev/null || error_exit "due to a Wireguard configuration JSON file write fail."
 {
     "server_public_key": "$PUBLIC_KEY",
     "server_address": "$PUBLIC_ADDRESS",
@@ -176,7 +176,7 @@ EOF
 
 #Printing information for client/bridge setup
 printf "\n"
-warn "The information required to establish a connection has been saved to wg0_server_config.json."
+warn "The information required to establish a connection has been saved to wg0_server_info.json."
 warn "Interface setup complete."
 warn "SERVER PUBLIC KEY: $PUBLIC_KEY"
 warn "SERVER ADRESS: $PUBLIC_ADDRESS:$LISTEN_PORT"
