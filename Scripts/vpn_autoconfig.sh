@@ -144,12 +144,13 @@ PostUp = iptables -A FORWARD -i %i -j ACCEPT; iptables -t nat -A POSTROUTING -o 
 PostDown = iptables -D FORWARD -i %i -j ACCEPT; iptables -t nat -D POSTROUTING -o $OUTPUT_INTERFACE -j MASQUERADE;
 EOF
 
-#Enabing port forwarding
+#enabling IP forwarding 
 if [[ $(cat /proc/sys/net/ipv4/ip_forward) -eq 1 ]]; then
-    log "Port forwarding is already enabled."
+    log "IP forwarding is already enabled."
 else
-    sysctl -qw net.ipv4.ip_forward=1 && sysctl -p || error_exit "due to a sysctl configuration write fail."
-    log "Port forwarding has been enabled."
+    sysctl -qw net.ipv4.ip_forward=1 || error_exit "due to a sysctl configuration write fail."
+    echo "net.ipv4.ip_forward=1" | sudo tee /etc/sysctl.d/99-wireguard-forwarding.conf > /dev/null || error_exit "due to a sysctl persistent configuration write fail."
+    log "IP forwarding has been enabled."
 fi
 
 #Enabling interface
