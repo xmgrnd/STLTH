@@ -183,6 +183,3 @@ warn "SERVER PUBLIC KEY: $PUBLIC_KEY"
 warn "SERVER ADRESS: $PUBLIC_ADDRESS:$LISTEN_PORT"
 warn "To establish a connection, gather the public key of the client and client's tunnel IP address and apply to the following command:"
 warn '"wg set wg0 peer <CLIENT_PUBLIC_KEY> allowed-ips <CLIENT_TUNNEL_IP_ADDRESS>"'
-
-
-

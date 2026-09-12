@@ -1,5 +1,5 @@
 Vagrant.configure("2") do |config|
-    Vagrant.require_version ">= 2.4.9"
+    Vagrant.require_version ">= 2.3.4"
 
     #Global settings for every machine
     config.vm.provider "virtualbox" do |vb|
@@ -19,7 +19,7 @@ Vagrant.configure("2") do |config|
 
     #Debian 12 Bookworm config
     config.vm.define "debian" do |debian|
-        debian.vm.box = "debian/bookworm64"
+        debian.vm.box = "bento/debian-12"
         debian.vm.hostname = "vpnbox-debian"
         debian.vm.network "private_network", ip: "192.168.56.11"
         debian.vm.synced_folder "." , "/opt/stlth/Scripts"
@@ -35,28 +35,4 @@ Vagrant.configure("2") do |config|
         rocky.vm.post_up_message = "Rocky is up!"
     end
 
-    #Debian 12 Bookworm config for main development
-    config.vm.define "maindev" do |maindev|
-        maindev.vm.box = "debian/bookworm64"
-        maindev.vm.hostname = "dev-debian12"
-        maindev.vm.network "private_network", ip: "192.168.56.13"
-        maindev.vm.synced_folder "../demon" , "/opt/stlth/demon"
-        maindev.vm.synced_folder "../configpanel" , "/opt/stlth/configpanel"
-        maindev.vm.network "forwarded_port", guest: 5000, host: 5000
-        maindev.vm.post_up_message = "Debian 12 [DEV PLATFORM] is up!"
-
-        #Override default provider settings
-        maindev.vm.provider "virtualbox" do |vb|
-            vb.memory = "2048"
-            vb.cpus = 2
-        end
-
-        #Installing necessary packages
-        maindev.vm.provision "shell", inline: <<-SHELL
-            apt-get update
-            apt-get install -y python3 python3-pip python3-venv wireguard
-            echo "vagrant:vagrant" | chpasswd
-        SHELL
-    end
-
-end
+end`
