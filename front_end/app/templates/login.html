@@ -1,0 +1,25 @@
+{% extends 'base.html' %}
+
+{% block title %}STLTH://Login{% endblock %}
+
+{% block content %}
+
+<div class="register-box">
+    <div class="logo"> PLACEHOLDER LOGO</div>
+    
+    <!-- Error message box -->
+    {% if error %}
+        <div class="error-message">{{ error }}</div>
+    {% endif %}
+
+    <!-- Login form -->
+     <form method="POST" action="{{ url_for('auth.login') }}"">
+        <div class="form-group">
+            <label for="Password">Password:</label>
+            <input type="password" id="password" name="password" class="form-input" required autofocus>
+        </div>
+
+        <button type="submit" class="button">Submit</button>
+     </form>
+</div>
+{% endblock %}

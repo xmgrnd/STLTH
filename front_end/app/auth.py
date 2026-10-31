@@ -1,7 +1,7 @@
 import os 
 import json
 from flask import Blueprint, request, render_template, redirect, url_for, flash, session, current_app
-from werkzeug.security import generate_password_hash
+from werkzeug.security import generate_password_hash, check_password_hash
 
 #Creaing new blueprint 
 auth_bp = Blueprint('auth', __name__)
@@ -14,14 +14,36 @@ def is_registered():
     """Checks if the user is already registered by looking for the JSON config file."""
     return os.path.exists(get_config_path())
 
-@auth_bp.before_app_request
-def require_registration_or_session():
-    """Allows acces to registration page without session and redirects to registration page if user is not registered."""
-    if request.endpoint in ('auth.register', 'static'):
-        return None #Allow access to the registration page
+def get_stored_password_hash():
+    """Retrieves the stored hashed password from the JSON config file."""
+    with open(get_config_path(), 'r') as f:
+        data = json.load(f)
+    return data.get('password_hash')
 
-    if not session.get('is_authenticated') or not is_registered():
-        return redirect(url_for('auth.register'))
+@auth_bp.before_app_request
+def enforce_auth_state():
+    """Hook controling access to the app based on authentication and registration state."""
+    if request.endpoint == 'static':
+        return  None # Allow access to static files without authentication
+
+    registered = is_registered()
+    authenticated = session.get('is_authenticated', False)
+
+    #Not registered yet
+    if not registered :
+        if request.endpoint != 'auth.register':
+            return redirect(url_for('auth.register'))
+        return None  # Allow access to the registration page
+
+    #Registered but not logged in
+    if not authenticated:
+        if request.endpoint != 'auth.login':
+            return redirect(url_for('auth.login'))
+        return None  # Allow access to the login page
+
+    # Logged in 
+    if request.endpoint in ['auth.register', 'auth.login']:
+        return redirect(url_for('dashboard.index'))  # Redirect logged-in users away from auth pages
 
 def is_password_complex_enough(password: str) -> bool:
     """
@@ -62,12 +84,38 @@ def register():
             #Crete an active session
             session.clear()
             session['is_authenticated'] = True
-            return redirect(url_for('dashboard.index'))
 
             #Enforce 10-minute session lifetime
             session.permanent = True
             current_app.permanent_session_lifetime = 600 
 
+            return redirect(url_for('dashboard.index'))
+
     return render_template('register.html', error=error)
 
-  
+@auth_bp.route('/login', methods=['GET', 'POST'])
+def login():
+    """Handles user login. Validates password against the stored hashed password in the JSON config file."""
+    error = None
+
+    if request.method == 'POST':
+        password = request.form.get('password')
+        stored_password = get_stored_password_hash()
+
+        #Verification 
+        if password and check_password_hash(stored_password, password):
+            session.clear()
+            session['is_authenticated'] = True
+            session.permanent = True
+            current_app.permanent_session_lifetime = 600  # 10 minutes
+            return redirect(url_for('dashboard.index'))
+        else:
+            error = "Invalid password."
+
+    return render_template('login.html', error=error)
+
+@auth_bp.route('/logout', methods=['POST'])
+def logout():
+    #Clear the session and redirect to login page
+    session.clear()
+    return redirect(url_for('auth.login'))
