@@ -4,15 +4,15 @@
 
 {% block content %}
 
-<div class="register-box">
-    <div class="logo"> PLACEHOLDER LOGO</div>
-    
-    <!-- Error message box -->
-    {% if error %}
+<!-- Error message box -->
+{% if error %}
         <div class="error-message">{{ error }}</div>
-    {% endif %}
+{% endif %}
 
-    <!-- Registration form -->
+<img src ="../static/img/logo.png" alt="STLTH logo" class="logo">
+
+<!-- Registration form -->
+<div class="register-box">
      <form method="POST" action="{{ url_for('auth.register') }}"">
         <div class="form-group">
             <label for="Password">Password:</label>

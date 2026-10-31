@@ -2,29 +2,50 @@
     --color-l1: #0b2027;
     --color-l2: #40798C;
     --color-l3: #70A9A1;
-    --color-l4: #CFD7C7;
-    --color-l5: #F6F1D1;
+    --color-gray: #a8a9a9;
+    --color-l5: #ebebeb;
 }
-/* placeholder styles */
+
+html {
+    height: 100%;
+}
+
 body {
     display: flex;
     flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    min-height: 100%;
     margin: 0;
     padding: 2rem;
+    box-sizing: border-box;
     background-color: var(--color-l5);
     color: #010509;
-    
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+main {
+    flex: 1 0 auto;
 }
 
 div.register-box {
     background-color: rgb(150, 158, 169);
-    border: 1px solid #6b7482;
+    border: 1px solid var(--color-gray);
     padding: 1rem;
     margin-bottom: 1rem;
     width: 600px;
     height: 100px;
 }
 
+footer {
+    flex-shrink: 0;
+    margin-top: auto;
+    border-top: 2px solid var(--color-gray);
+    padding-top: 1rem;
+    text-align: center;
+    font-size: 0.9rem;
+    color: var(--color-gray);
+}
+
+.logo {
+    width: 40%;
+    height: auto;
+}
