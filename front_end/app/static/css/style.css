@@ -1,10 +1,19 @@
+/*Global Variables & Color Palette */
 :root {
     --color-l1: #0b2027;
     --color-l2: #40798C;
-    --color-l3: #70A9A1;
+    --color-pink: #f6a7c5;
     --color-gray: #a8a9a9;
     --color-l5: #ebebeb;
+    --color-white: #ffffff;
+    --color-border-dark: #422800;
+    --color-warn-border: #ffb648;
+    --color-warn-bg: #ffeacb;
+    --color-error-border: #dc2626;
+    --color-error-bg: #fee2e2;
+    --color-error-text: #991b1b;
 }
+
 
 html {
     height: 100%;
@@ -15,7 +24,7 @@ body {
     flex-direction: column;
     min-height: 100%;
     margin: 0;
-    padding: 2rem;
+    padding: 1.5rem 2rem;
     box-sizing: border-box;
     background-color: var(--color-l5);
     color: #010509;
@@ -24,15 +33,10 @@ body {
 
 main {
     flex: 1 0 auto;
-}
-
-div.register-box {
-    background-color: rgb(150, 158, 169);
-    border: 1px solid var(--color-gray);
-    padding: 1rem;
-    margin-bottom: 1rem;
-    width: 600px;
-    height: 100px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
 }
 
 footer {
@@ -45,7 +49,152 @@ footer {
     color: var(--color-gray);
 }
 
+/* Registration / First Boot View Layout */
+.register-container {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 1.5rem;
+    width: 100%;
+    max-width: 28rem;
+    margin: 1rem auto 2rem auto;
+}
+
 .logo {
-    width: 40%;
+    width: 16rem;
     height: auto;
+    max-height: 6rem;
+    object-fit: contain;
+}
+
+div.register-box {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: 1.25rem;
+    background-color: var(--color-white);
+    border-radius: 15px;
+    border: 2px solid var(--color-border-dark);
+    box-shadow: var(--color-border-dark) 4px 4px 0 0;
+    padding: 2rem;
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.register-box h1 {
+    margin: 0;
+    font-size: 1.5rem;
+    font-weight: 700;
+    text-align: center;
+    color: var(--color-l1);
+}
+
+/* Warning & Error Notification Boxes*/
+.reg-warn-box {
+    border-radius: 12px;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: flex-start;
+    padding: 0.85rem 1.25rem;
+    border: 2px solid var(--color-warn-border);
+    background-color: var(--color-warn-bg);
+    font-size: 0.875rem;
+    color: var(--color-border-dark);
+    box-sizing: border-box;
+}
+
+.reg-warn-box p {
+    margin: 0 0 0.5rem 0;
+    font-weight: 600;
+}
+
+.reg-warn-box ul {
+    margin: 0;
+    padding-left: 1.25rem;
+    line-height: 1.4;
+}
+
+.error-message {
+    border-radius: 10px;
+    padding: 0.75rem 1rem;
+    border: 2px solid var(--color-error-border);
+    background-color: var(--color-error-bg);
+    color: var(--color-error-text);
+    font-size: 0.875rem;
+    font-weight: 600;
+    text-align: center;
+}
+
+/* Form Controls & Button Styling */
+.register-form {
+    display: flex;
+    flex-direction: column;
+    gap: 1.15rem;
+    width: 100%;
+}
+
+.form-group {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    width: 100%;
+}
+
+.form-group label {
+    font-size: 0.9rem;
+    font-weight: 600;
+    color: var(--color-l1);
+}
+
+.form-input {
+    width: 100%;
+    padding: 0.65rem 0.85rem;
+    font-size: 1rem;
+    border: 2px solid var(--color-gray);
+    border-radius: 8px;
+    background-color: var(--color-l5);
+    color: #010509;
+    box-sizing: border-box;
+    transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.form-input:focus {
+    outline: none;
+    border-color: var(--color-border-dark);
+    background-color: var(--color-white);
+}
+
+.button {
+    margin-top: 0.5rem;
+    background-color: var(--color-pink);
+    border: 2px solid var(--color-border-dark);
+    border-radius: 30px;
+    box-shadow: var(--color-border-dark) 4px 4px 0 0;
+    color: var(--color-border-dark);
+    cursor: pointer;
+    display: inline-block;
+    font-weight: 600;
+    font-size: 1rem;
+    padding: 0 18px;
+    line-height: 46px;
+    text-align: center;
+    text-decoration: none;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: manipulation;
+    width: 100%;
+    box-sizing: border-box;
+    transition: background-color 0.15s ease, transform 0.1s ease, box-shadow 0.1s ease;
+}
+
+.button:hover {
+    background-color: var(--color-white);
+}
+
+.button:active {
+    box-shadow: var(--color-border-dark) 2px 2px 0 0;
+    transform: translate(2px, 2px);
 }

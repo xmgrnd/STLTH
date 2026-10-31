@@ -3,28 +3,57 @@
 {% block title %}STLTH://Register{% endblock %}
 
 {% block content %}
+<div class="register-container">
+    <img src="{{ url_for('static', filename='img/logo.png') }}" alt="STLTH logo" class="logo">
 
-<!-- Error message box -->
-{% if error %}
-        <div class="error-message">{{ error }}</div>
-{% endif %}
+    <!-- Main registration card container -->
+    <div class="register-box">
+        <h1>Initial Bridge Setup</h1>
 
-<img src ="../static/img/logo.png" alt="STLTH logo" class="logo">
-
-<!-- Registration form -->
-<div class="register-box">
-     <form method="POST" action="{{ url_for('auth.register') }}"">
-        <div class="form-group">
-            <label for="Password">Password:</label>
-            <input type="password" id="password" name="password" class="form-input" required autofocus>
+        <div class="reg-warn-box">
+            <p>Please create a strong password containing:</p>
+            <ul>
+                <li>At least 8 characters</li>
+                <li>At least one uppercase letter</li>
+                <li>At least one special character</li>
+            </ul>
         </div>
 
-        <div class="form-group">
-            <label for="confirm_password">Confirm Password:</label>
-            <input type="password" id="confirm_password" name="confirm_password" class="form-input" required>
-        </div>
+        <!-- Render validation error message inside the card if present -->
+        {% if error %}
+            <div class="error-message" role="alert">
+                {{ error }}
+            </div>
+        {% endif %}
 
-        <button type="submit" class="button">Submit</button>
-     </form>
+        <!-- Registration form with client-side HTML5 validation -->
+        <form method="POST" action="{{ url_for('auth.register') }}" class="register-form">
+            <div class="form-group">
+                <label for="password">New Password:</label>
+                <input 
+                    type="password" 
+                    id="password" 
+                    name="password" 
+                    class="form-input" 
+                    minlength="8"
+                    title="Password must be at least 8 characters long and include uppercase letter and a special character."
+                    required 
+                    autofocus>
+            </div>
+
+            <div class="form-group">
+                <label for="confirm_password">Confirm Password:</label>
+                <input 
+                    type="password" 
+                    id="confirm_password" 
+                    name="confirm_password" 
+                    class="form-input" 
+                    minlength="8"
+                    required>
+            </div>
+
+            <button type="submit" class="button">Initialize Bridge</button>
+        </form>
+    </div>
 </div>
 {% endblock %}

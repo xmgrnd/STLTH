@@ -10,7 +10,6 @@
 </head>
 <body>
     <main>
-        <p>{% if session.get('is_authenticated') %}You are authenticated{% else %}You are not authenticated{% endif %}</p>
         {% block content %}{% endblock %}
     </main>
     <footer>
