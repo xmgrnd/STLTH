@@ -15,13 +15,13 @@ body {
     margin: 0;
     padding: 2rem;
     background-color: var(--color-l5);
-    color: #f8fafc;
+    color: #010509;
     
 }
 
 div.register-box {
-    background-color: #1e293b;
-    border: 1px solid #334155;
+    background-color: rgb(150, 158, 169);
+    border: 1px solid #6b7482;
     padding: 1rem;
     margin-bottom: 1rem;
     width: 600px;
