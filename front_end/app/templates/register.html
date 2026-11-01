@@ -10,23 +10,13 @@
     <div class="register-box">
         <h1>Initial Bridge Setup</h1>
 
-        <div class="reg-warn-box">
-            <p>Please create a strong password containing:</p>
-            <ul>
-                <li>At least 8 characters</li>
-                <li>At least one uppercase letter</li>
-                <li>At least one special character</li>
-            </ul>
-        </div>
-
-        <!-- Render validation error message inside the card if present -->
         {% if error %}
             <div class="error-message" role="alert">
                 {{ error }}
             </div>
         {% endif %}
 
-        <!-- Registration form with client-side HTML5 validation -->
+        <!-- Registration form -->
         <form method="POST" action="{{ url_for('auth.register') }}" class="register-form">
             <div class="form-group">
                 <label for="password">New Password:</label>
@@ -52,7 +42,7 @@
                     required>
             </div>
 
-            <button type="submit" class="button">Initialize Bridge</button>
+            <button type="submit" class="button">Initialize</button>
         </form>
     </div>
 </div>
