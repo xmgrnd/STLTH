@@ -30,7 +30,7 @@ def enforce_auth_state():
     authenticated = session.get('is_authenticated', False)
 
     #Not registered yet
-    if not registered :
+    if not registered:
         if request.endpoint != 'auth.register':
             return redirect(url_for('auth.register'))
         return None  # Allow access to the registration page

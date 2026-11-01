@@ -10,6 +10,9 @@
 
     <!-- Load local Alpine.js for reactive UI interactions -->
     <script defer src="{{ url_for('static', filename='js/alpine.min.js') }}"></script>
+
+    <!-- Favicon -->
+    <link style="fill:white" rel="icon" href="{{ url_for('static', filename='img/favicon.ico') }}" type="image/x-icon">
 </head>
 <body>
     <!-- Render top Hero navigation bar only for authenticated sessions -->
@@ -34,6 +37,7 @@
             <form method="POST" action="{{ url_for('auth.logout') }}" class="inline-form">
                 <button type="submit" class="button button-nav">
                     Logout
+                    
                 </button>
             </form>
         </nav>
