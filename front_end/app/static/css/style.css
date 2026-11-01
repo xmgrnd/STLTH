@@ -1,4 +1,4 @@
-/*Global Variables & Color Palette */
+/* Global Variables & Color Palette */
 :root {
     --color-l1: #0b2027;
     --color-l2: #40798C;
@@ -14,6 +14,10 @@
     --color-error-text: #991b1b;
 }
 
+/* Hide Alpine.js elements before framework initialization */
+[x-cloak] {
+    display: none !important;
+}
 
 html {
     height: 100%;
@@ -31,14 +35,72 @@ body {
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 }
 
+/* Base main layout */
 main {
     flex: 1 0 auto;
     display: flex;
     flex-direction: column;
+    width: 100%;
+}
+
+/* Centered layout for unauthenticated views (/register, /login) */
+.main-centered {
     justify-content: center;
     align-items: center;
 }
 
+/* Top-aligned layout for authenticated dashboard views */
+.main-dashboard {
+    justify-content: flex-start;
+    align-items: center;
+    padding-top: 2rem;
+}
+
+/* Top Hero Navigation Bar */
+.hero-bar {
+    display: flex;
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 1rem;
+    width: 100%;
+    padding-bottom: 1.25rem;
+    border-bottom: 2px solid var(--color-gray);
+    box-sizing: border-box;
+}
+
+.hero-logo-link {
+    display: inline-flex;
+    align-items: center;
+    text-decoration: none;
+    transition: transform 0.1s ease;
+}
+
+.hero-logo-link:hover {
+    transform: scale(1.02);
+}
+
+.hero-logo {
+    height: 3.5rem;
+    width: auto;
+    object-fit: contain;
+}
+
+.hero-actions {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.85rem;
+}
+
+.inline-form {
+    margin: 0;
+    display: inline-block;
+}
+
+/* Footer Section */
 footer {
     flex-shrink: 0;
     margin-top: auto;
@@ -47,6 +109,36 @@ footer {
     text-align: center;
     font-size: 0.9rem;
     color: var(--color-gray);
+}
+
+/* Dashboard Container & Cards */
+.dashboard-container {
+    width: 100%;
+    max-width: 64rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+    margin-bottom: 2rem;
+}
+
+.dashboard-card {
+    background-color: var(--color-white);
+    border-radius: 15px;
+    border: 2px solid var(--color-border-dark);
+    box-shadow: var(--color-border-dark) 4px 4px 0 0;
+    padding: 2rem;
+    box-sizing: border-box;
+}
+
+.dashboard-card h1 {
+    margin: 0 0 0.5rem 0;
+    font-size: 1.5rem;
+    color: var(--color-l1);
+}
+
+.dashboard-card p {
+    margin: 0;
+    color: var(--color-l1);
 }
 
 /* Registration / First Boot View Layout */
@@ -91,7 +183,7 @@ div.register-box {
     color: var(--color-l1);
 }
 
-/* Warning & Error Notification Boxes*/
+/* Warning & Error Notification Boxes */
 .reg-warn-box {
     border-radius: 12px;
     display: flex;
@@ -197,4 +289,86 @@ div.register-box {
 .button:active {
     box-shadow: var(--color-border-dark) 2px 2px 0 0;
     transform: translate(2px, 2px);
+}
+
+/* Compact button modifier for the top Hero Bar */
+.button-nav {
+    width: auto;
+    margin-top: 0;
+    font-size: 0.9rem;
+    line-height: 38px;
+    padding: 0 16px;
+}
+
+.button-secondary {
+    background-color: var(--color-white);
+}
+
+.button-secondary:hover {
+    background-color: var(--color-l5);
+}
+
+.button-warn {
+    background-color: var(--color-warn-bg);
+}
+
+.button-warn:hover {
+    background-color: var(--color-warn-border);
+}
+
+.button-danger {
+    background-color: var(--color-error-bg);
+    color: var(--color-error-text);
+    border-color: var(--color-error-border);
+    box-shadow: var(--color-error-border) 4px 4px 0 0;
+}
+
+.button-danger:hover {
+    background-color: var(--color-error-border);
+    color: var(--color-white);
+}
+
+/* Modal Overlay for Confirmation and Blocking UI States */
+.modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background-color: rgba(11, 32, 39, 0.65);
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    z-index: 1000;
+    padding: 1rem;
+}
+
+.modal-box {
+    background-color: var(--color-white);
+    border: 2px solid var(--color-border-dark);
+    border-radius: 15px;
+    box-shadow: var(--color-border-dark) 6px 6px 0 0;
+    padding: 1.75rem;
+    max-width: 26rem;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+}
+
+.modal-box h2 {
+    margin: 0;
+    font-size: 1.25rem;
+    color: var(--color-l1);
+}
+
+.modal-box p {
+    margin: 0;
+    font-size: 0.9rem;
+    line-height: 1.4;
+    color: var(--color-l1);
+}
+
+.modal-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.75rem;
+    margin-top: 0.5rem;
 }

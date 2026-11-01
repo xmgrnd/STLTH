@@ -116,6 +116,27 @@ def login():
 
 @auth_bp.route('/logout', methods=['POST'])
 def logout():
-    #Clear the session and redirect to login page
+    """Clear session and redirect to login page."""
     session.clear()
     return redirect(url_for('auth.login'))
+
+
+@auth_bp.route('/change-password', methods=['GET', 'POST'])
+def change_password():
+    """Handles password modification for an already registered bridge."""
+    # Placeholder view for password update form
+    return render_template('index.html')
+
+
+@auth_bp.route('/factory-reset', methods=['POST'])
+def factory_reset():
+    """Reverts bridge settings to pre-first-boot state and clears session."""
+    config_path = get_config_path()
+    
+    # Remove stored password hash file if it exists
+    if os.path.exists(config_path):
+        os.remove(config_path)
+
+    # Clear active session and redirect to initial registration screen
+    session.clear()
+    return redirect(url_for('auth.register'))

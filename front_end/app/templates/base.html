@@ -7,13 +7,68 @@
 
     <!-- Link local CSS stylesheet -->
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+
+    <!-- Load local Alpine.js for reactive UI interactions -->
+    <script defer src="{{ url_for('static', filename='js/alpine.min.js') }}"></script>
 </head>
 <body>
-    <main>
+    <!-- Render top Hero navigation bar only for authenticated sessions -->
+    {% if session.get('is_authenticated') %}
+    <header class="hero-bar" x-data="{ confirmResetOpen: false }">
+        <!-- Logo -->
+        <a href="{{ url_for('dashboard.index') }}" class="hero-logo-link" title="Go to Dashboard">
+            <img src="{{ url_for('static', filename='img/logo.png') }}" alt="STLTH Logo" class="hero-logo">
+        </a>
+
+        <!--Action buttons - Change Password, Factory Reset, Logout -->
+        <nav class="hero-actions">
+            <a href="{{ url_for('auth.change_password') }}" class="button button-nav button-secondary">
+                Change Password
+            </a>
+
+            <button type="button" class="button button-nav button-warn" @click="confirmResetOpen = true">
+                Reset Settings
+            </button>
+
+            <!-- Logout-->
+            <form method="POST" action="{{ url_for('auth.logout') }}" class="inline-form">
+                <button type="submit" class="button button-nav">
+                    Logout
+                </button>
+            </form>
+        </nav>
+
+        <!-- onfirmation Modal for Factory Reset -->
+        <div class="modal-backdrop" x-show="confirmResetOpen" x-cloak>
+            <div class="modal-box" @click.outside="confirmResetOpen = false">
+                <h2>Factory Reset Bridge?</h2>
+                <p>
+                    This action will revert the network bridge to its pre-first-boot state,
+                    wipe current configurations, and require setting a new password.
+                </p>
+                <div class="modal-actions">
+                    <button type="button" class="button button-nav button-secondary" @click="confirmResetOpen = false">
+                        Cancel
+                    </button>
+                    <form method="POST" action="{{ url_for('auth.factory_reset') }}" class="inline-form">
+                        <button type="submit" class="button button-nav button-danger">
+                            Confirm Reset
+                        </button>
+                    </form>
+                </div>
+            </div>
+        </div>
+    </header>
+    {% endif %}
+
+    <!-- Main view container -->
+    <main class="{% if session.get('is_authenticated') %}main-dashboard{% else %}main-centered{% endif %}">
         {% block content %}{% endblock %}
     </main>
+
+    <!-- Bottom sticky footer -->
     <footer>
-            <p>&copy; 2023 STLTH Router. All rights reserved. (PLACEHOLDER)</p>
+        <p>&copy; 2026 STLTH Router. All rights reserved.</p>
     </footer>
 </body>
 </html>
