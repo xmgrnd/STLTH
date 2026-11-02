@@ -26,18 +26,20 @@
         <!--Action buttons - Change Password, Factory Reset, Logout -->
         <nav class="hero-actions">
             <a href="{{ url_for('auth.change_password') }}" class="button button-nav button-secondary">
-                Change Password
+                <img src="{{ url_for('static', filename='img/lock.svg') }}" alt="Logout">
+                <span>Change Password</span>
             </a>
 
             <button type="button" class="button button-nav button-warn" @click="confirmResetOpen = true">
-                Reset Settings
+                <img src="{{ url_for('static', filename='img/operation.svg') }}" alt="Logout">
+                    <span>Reset Settings</span>
             </button>
 
             <!-- Logout-->
             <form method="POST" action="{{ url_for('auth.logout') }}" class="inline-form">
-                <button type="submit" class="button button-nav">
-                    Logout
-                    
+                <button type="submit" class="button button-nav">            
+                    <img src="{{ url_for('static', filename='img/sign-out-alt.svg') }}" alt="Logout">
+                    <span>Logout</span>
                 </button>
             </form>
         </nav>
