@@ -228,10 +228,12 @@ div.register-box {
     width: 100%;
 }
 
+/* Horizontal form row layout for left-side icon, input, and right-side reveal button */
 .form-group {
     display: flex;
-    flex-direction: column;
-    gap: 0.4rem;
+    flex-direction: row;
+    align-items: center;
+    gap: 0.5rem;
     width: 100%;
 }
 
@@ -242,6 +244,7 @@ div.register-box {
 }
 
 .form-input {
+    flex: 1;
     width: 100%;
     padding: 0.65rem 0.85rem;
     font-size: 1rem;
@@ -253,10 +256,64 @@ div.register-box {
     transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
+.form-input::placeholder {
+    color: var(--color-gray);
+    opacity: 1;
+}
+
 .form-input:focus {
     outline: none;
     border-color: var(--color-border-dark);
     background-color: var(--color-white);
+}
+
+
+/* Frameless left-side static key icon */
+.input-icon {
+    height: 1.6rem;
+    flex-shrink: 0;
+    border: none;
+    background: transparent;
+    padding: 0;
+    object-fit: contain;
+    pointer-events: none;
+    /* Converts black SVG vector to match --color-gray (#a8a9a9) */
+    filter: brightness(0) saturate(100%) invert(73%) sepia(2%) saturate(75%) hue-rotate(131deg) brightness(91%) contrast(85%);
+    transition: filter 0.15s ease;
+}
+
+/* Revert key SVG back to original black when the user focuses or types in the password field */
+.input-icon.icon-active,
+.form-group:focus-within .input-icon {
+    filter: none;
+}
+
+/* Framed right-side interactive checkbox using local SVG icons as background */
+.show-pass-checkbox {
+    width: 2.6rem;
+    height: 2.6rem;
+    flex-shrink: 0;
+    border: 2px solid var(--color-gray);
+    border-radius: 8px;
+    background-color: var(--color-l5);
+    box-sizing: border-box;
+    appearance: none;
+    -webkit-appearance: none;
+    margin: 0;
+    cursor: pointer;
+    background-image: url('../img/eye-crossed.svg');
+    background-repeat: no-repeat;
+    background-position: center;
+    background-size: 1.25rem;
+    transition: background-color 0.1s ease, border-color 0.1s ease;
+}
+
+/* Active hold state swapping the SVG icon */
+.show-pass-checkbox:checked,
+.show-pass-checkbox:active {
+    border-color: var(--color-border-dark);
+    background-color: var(--color-pink);
+    background-image: url('../img/eye.svg');
 }
 
 .button {
@@ -382,7 +439,5 @@ div.register-box {
     width: 1.1rem;                    
     height: 1.1rem;                   
     flex-shrink: 0;                   
-    stroke: currentColor;             
-    stroke-width: 2;                  
     pointer-events: none;             
 }
