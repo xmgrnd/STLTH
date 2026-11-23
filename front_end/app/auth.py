@@ -1,56 +1,79 @@
-import os 
+from datetime import timedelta
 import json
-from flask import Blueprint, request, render_template, redirect, url_for, flash, session, current_app
-from werkzeug.security import generate_password_hash, check_password_hash
+import os
+from flask import Blueprint, current_app, redirect, render_template, request, session, url_for
+from werkzeug.security import check_password_hash, generate_password_hash
 
-#Creaing new blueprint 
+# Create authentication blueprint
 auth_bp = Blueprint('auth', __name__)
 
-def get_config_path():
-    """Returns path to the JSON config file from within the Flask app's instance folder."""
+
+def get_config_path() -> str:
+    """Return the absolute path to the JSON credentials file inside Flask's instance folder."""
+    os.makedirs(current_app.instance_path, exist_ok=True)
     return os.path.join(current_app.instance_path, 'auth.json')
 
-def is_registered():
-    """Checks if the user is already registered by looking for the JSON config file."""
-    return os.path.exists(get_config_path())
 
 def get_stored_password_hash():
-    """Retrieves the stored hashed password from the JSON config file."""
-    with open(get_config_path(), 'r') as f:
-        data = json.load(f)
-    return data.get('password_hash')
+    """Retrieve the stored password hash from auth.json, or return None if missing/corrupted."""
+    config_path = get_config_path()
+    if not os.path.exists(config_path):
+        return None
+    try:
+        with open(config_path, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+        return data.get('password_hash')
+    except (OSError, json.JSONDecodeError, AttributeError):
+        return None
+
+
+def is_registered() -> bool:
+    """Check whether the bridge administrator password hash has already been configured."""
+    return bool(get_stored_password_hash())
+
+
+def save_password_hash(password_hash: str) -> None:
+    """Persist the hashed password to auth.json with restricted file permissions."""
+    config_path = get_config_path()
+    with open(config_path, 'w', encoding='utf-8') as f:
+        json.dump({'password_hash': password_hash}, f, indent=4)
+    os.chmod(config_path, 0o600)
+
 
 @auth_bp.before_app_request
 def enforce_auth_state():
-    """Hook controling access to the app based on authentication and registration state."""
-    if request.endpoint == 'static':
-        return  None # Allow access to static files without authentication
+    """Global request hook enforcing registration and active session state across all routes."""
+    if request.endpoint == 'static' or request.endpoint is None:
+        return None
 
     registered = is_registered()
     authenticated = session.get('is_authenticated', False)
 
-    #Not registered yet
+    # First-boot state: force redirection to initial password setup
     if not registered:
         if request.endpoint != 'auth.register':
             return redirect(url_for('auth.register'))
-        return None  # Allow access to the registration page
+        return None
 
-    #Registered but not logged in
+    # Registered state without an active session: force redirection to login view
     if not authenticated:
         if request.endpoint != 'auth.login':
             return redirect(url_for('auth.login'))
-        return None  # Allow access to the login page
+        return None
 
-    # Logged in 
-    if request.endpoint in ['auth.register', 'auth.login']:
-        return redirect(url_for('dashboard.index'))  # Redirect logged-in users away from auth pages
+    # Authenticated state: prevent accessing registration or login forms again
+    if request.endpoint in ('auth.register', 'auth.login'):
+        return redirect(url_for('dashboard.index'))
+
+    return None
+
 
 def is_password_complex_enough(password: str) -> bool:
     """
-    Vlidates whether the password:
-    - Is ta least 8 characters long
+    Validate whether the password satisfies complexity requirements:
+    - At least 8 characters long
     - Contains at least one uppercase letter
-    - Contains at least one special character
+    - Contains at least one special (non-alphanumeric) character
     """
     if len(password) < 8:
         return False
@@ -60,14 +83,15 @@ def is_password_complex_enough(password: str) -> bool:
         return False
     return True
 
+
 @auth_bp.route('/register', methods=['GET', 'POST'])
 def register():
-    """Handles user first app boot/registration. Saves hashed password to a JSON config file in the instance folder."""
+    """Handle first-boot bridge setup by validating and storing the administrator password hash."""
     error = None
 
     if request.method == 'POST':
-        password = request.form.get('password')
-        confirm_password = request.form.get('confirm_password')
+        password = request.form.get('password', '')
+        confirm_password = request.form.get('confirm_password', '')
 
         if not password or not confirm_password:
             error = "Fill in both password fields."
@@ -76,67 +100,82 @@ def register():
         elif not is_password_complex_enough(password):
             error = "Password complexity does not meet the requirements."
         else:
-            #Generated hashed password and save it to config file
-            password_hash = generate_password_hash(password)
-            with open(get_config_path(), 'w') as f:
-                json.dump({'password_hash': password_hash}, f)
+            save_password_hash(generate_password_hash(password))
 
-            #Crete an active session
+            # Initialize an authenticated session with a 10-minute inactivity timeout
             session.clear()
             session['is_authenticated'] = True
-
-            #Enforce 10-minute session lifetime
             session.permanent = True
-            current_app.permanent_session_lifetime = 600 
+            current_app.permanent_session_lifetime = timedelta(minutes=10)
 
             return redirect(url_for('dashboard.index'))
 
     return render_template('register.html', error=error)
 
+
 @auth_bp.route('/login', methods=['GET', 'POST'])
 def login():
-    """Handles user login. Validates password against the stored hashed password in the JSON config file."""
+    """Authenticate user against the stored password hash and establish a 10-minute session."""
     error = None
 
     if request.method == 'POST':
-        password = request.form.get('password')
-        stored_password = get_stored_password_hash()
+        password = request.form.get('password', '')
+        stored_hash = get_stored_password_hash()
 
-        #Verification 
-        if password and check_password_hash(stored_password, password):
+        if password and stored_hash and check_password_hash(stored_hash, password):
             session.clear()
             session['is_authenticated'] = True
             session.permanent = True
-            current_app.permanent_session_lifetime = 600  # 10 minutes
+            current_app.permanent_session_lifetime = timedelta(minutes=10)
             return redirect(url_for('dashboard.index'))
-        else:
-            error = "Invalid password."
+
+        error = "Invalid password."
 
     return render_template('login.html', error=error)
 
+
 @auth_bp.route('/logout', methods=['POST'])
 def logout():
-    """Clear session and redirect to login page."""
+    """Terminate active session immediately and redirect to the login page."""
     session.clear()
     return redirect(url_for('auth.login'))
 
 
 @auth_bp.route('/change-password', methods=['GET', 'POST'])
 def change_password():
-    """Handles password modification for an already registered bridge."""
-    # Placeholder view for password update form
-    return render_template('index.html')
+    """Handle password modification for an already configured bridge."""
+    error = None
+
+    if request.method == 'POST':
+        current_password = request.form.get('current_password', '')
+        new_password = request.form.get('new_password', '')
+        confirm_password = request.form.get('confirm_password', '')
+        stored_hash = get_stored_password_hash()
+
+        if not current_password or not new_password or not confirm_password:
+            error = "All password fields are required."
+        elif not stored_hash or not check_password_hash(stored_hash, current_password):
+            error = "Current password is incorrect."
+        elif new_password != confirm_password:
+            error = "New passwords are not identical."
+        elif not is_password_complex_enough(new_password):
+            error = "New password complexity does not meet the requirements."
+        else:
+            save_password_hash(generate_password_hash(new_password))
+            return redirect(url_for('dashboard.index'))
+
+    return render_template('change_password.html', error=error)
 
 
 @auth_bp.route('/factory-reset', methods=['POST'])
 def factory_reset():
-    """Reverts bridge settings to pre-first-boot state and clears session."""
-    config_path = get_config_path()
-    
-    # Remove stored password hash file if it exists
-    if os.path.exists(config_path):
-        os.remove(config_path)
+    """Revert bridge settings and credentials to pre-first-boot state and clear session."""
+    auth_path = get_config_path()
+    bridge_cfg_path = os.path.join(current_app.instance_path, 'bridge_config.json')
 
-    # Clear active session and redirect to initial registration screen
+    for filepath in (auth_path, bridge_cfg_path):
+        if os.path.exists(filepath):
+            os.remove(filepath)
+
     session.clear()
     return redirect(url_for('auth.register'))

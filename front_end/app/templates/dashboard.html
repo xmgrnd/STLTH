@@ -1,0 +1,552 @@
+{% extends 'base.html' %}
+
+{% block title %}STLTH://Dashboard{% endblock %}
+
+{% block head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard.css') }}">
+{% endblock %}
+
+{% block content %}
+<!-- Safely pass initial JSON configuration and daemon interface list to Alpine.js -->
+<script id="bridge-initial-data" type="application/json">
+{{ {'config': bridge_config, 'interfaces': available_interfaces} | tojson }}
+</script>
+
+<div class="dashboard-container dashboard-grid" x-data="dashboardController()">
+
+    <!-- Full-Width Top Bar: Real-Time Network Statistics Placeholder -->
+    <section class="dashboard-card dashboard-top-card placeholder-stats" aria-label="Network statistics placeholder">
+        <span class="placeholder-label">network stats</span>
+    </section>
+
+    <!-- Bottom-Left Tall Container: Interactive Network Topology -->
+    <section class="dashboard-card dashboard-main-card topology-card" aria-label="Network topology">
+        <h2 class="section-heading">topology</h2>
+
+        <div class="topology-canvas">
+            <!-- Top Node: VPN Server / WireGuard Endpoint -->
+            <button
+                type="button"
+                class="topology-node node-top"
+                :class="{ 'is-selected': selectedNode === 'vpn' }"
+                @click="selectNode('vpn')"
+                aria-label="Select VPN Server node">
+                <svg class="node-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect>
+                    <rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect>
+                    <line x1="6" y1="6" x2="6.01" y2="6"></line>
+                    <line x1="6" y1="18" x2="6.01" y2="18"></line>
+                </svg>
+                <span class="node-caption">VPN Server</span>
+            </button>
+
+            <!-- Vertical Connector Link between VPN Server and Bridge -->
+            <div class="topology-link link-vertical" aria-hidden="true"></div>
+
+            <!-- Left Node: Ingress Network Interface (Source) -->
+            <button
+                type="button"
+                class="topology-node node-left"
+                :class="{ 'is-selected': selectedNode === 'input' }"
+                @click="selectNode('input')"
+                aria-label="Select Input Interface node">
+                <svg class="node-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="3" y="4" width="18" height="14" rx="2"></rect>
+                    <path d="M8 21h8"></path>
+                    <path d="M12 18v3"></path>
+                </svg>
+                <span class="node-caption">Input IF</span>
+                <span class="node-badge" x-text="savedConfig.input_if.interface || 'Unassigned'"></span>
+            </button>
+
+            <!-- Horizontal Connector Link between Input Interface and Bridge -->
+            <div class="topology-link link-horizontal link-left" aria-hidden="true"></div>
+
+            <!-- Center Node: STLTH Network Bridge Core -->
+            <button
+                type="button"
+                class="topology-node node-center"
+                :class="{ 'is-selected': selectedNode === 'bridge' }"
+                @click="selectNode('bridge')"
+                aria-label="Select Network Bridge node">
+                <svg class="node-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="3"></circle>
+                    <path d="M12 3v6"></path>
+                    <path d="M3 12h6"></path>
+                    <path d="M15 12h6"></path>
+                </svg>
+                <span class="node-caption">STLTH Bridge</span>
+                <span class="node-badge" x-text="formatRoutingMode(savedConfig.routing_mode)"></span>
+            </button>
+
+            <!-- Horizontal Connector Link between Bridge and Output Interface -->
+            <div class="topology-link link-horizontal link-right" aria-hidden="true"></div>
+
+            <!-- Right Node: Egress Network Interface (Target Workstation) -->
+            <button
+                type="button"
+                class="topology-node node-right"
+                :class="{ 'is-selected': selectedNode === 'output' }"
+                @click="selectNode('output')"
+                aria-label="Select Output Interface node">
+                <svg class="node-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+                    <line x1="8" y1="21" x2="16" y2="21"></line>
+                    <line x1="12" y1="17" x2="12" y2="21"></line>
+                </svg>
+                <span class="node-caption">Output IF</span>
+                <span class="node-badge" x-text="savedConfig.output_if.interface || 'Unassigned'"></span>
+            </button>
+        </div>
+    </section>
+
+    <!-- Bottom-Right Tall Container: Dynamic Context Menu with Top-Border "Options" Frame -->
+    <section class="dashboard-card dashboard-main-card context-menu-box" aria-label="Context options menu">
+        <span class="context-menu-title">Options</span>
+
+        <!-- Status / Validation Banner inside Context Menu -->
+        <div class="context-feedback" :class="feedbackType" x-show="feedbackMessage" x-cloak x-text="feedbackMessage"></div>
+
+        <!-- Default Empty State -->
+        <div class="context-placeholder" x-show="selectedNode === null">
+            <p class="context-heading">context menu</p>
+            <p class="context-subtext">Select any node in the topology diagram to inspect or modify its settings.</p>
+        </div>
+
+        <!-- Context Menu 1: Input Interface -->
+        <div class="context-panel" x-show="selectedNode === 'input'" x-cloak>
+            <h3 class="context-panel-title">Input Interface (Source)</h3>
+
+            <!-- Interface Dropdown with Mutual Exclusion -->
+            <div class="context-option-group">
+                <label for="input_if_select" class="context-label">
+                    Network Interface
+                    <span class="saved-hint" x-text="'(Current: ' + (savedConfig.input_if.interface || 'None selected') + ')'"></span>
+                </label>
+                <div class="context-control-row">
+                    <select id="input_if_select" class="context-select" x-model="draft.input_if.interface">
+                        <option value="">None selected</option>
+                        <template x-for="iface in availableInterfacesFor('input')" :key="iface">
+                            <option :value="iface" x-text="iface" :selected="draft.input_if.interface === iface"></option>
+                        </template>
+                    </select>
+                    <button
+                        type="button"
+                        class="button button-apply"
+                        x-show="canApplySelect('input_if', 'interface')"
+                        @click="applyField('input_if', 'interface', draft.input_if.interface)">
+                        Apply
+                    </button>
+                </div>
+            </div>
+
+            <!-- Override MAC Address Input -->
+            <div class="context-option-group">
+                <label for="input_if_mac" class="context-label">Override MAC Address</label>
+                <div class="context-control-row">
+                    <input
+                        type="text"
+                        id="input_if_mac"
+                        class="form-input context-input"
+                        :placeholder="savedConfig.input_if.mac_override || 'None (factory MAC)'"
+                        x-model="draft.input_if.mac_override">
+                    <button
+                        type="button"
+                        class="button button-apply"
+                        x-show="canApplyMac('input_if')"
+                        @click="applyField('input_if', 'mac_override', draft.input_if.mac_override)">
+                        Apply
+                    </button>
+                    <button
+                        type="button"
+                        class="button button-secondary button-restore"
+                        x-show="savedConfig.input_if.mac_override !== '' && draft.input_if.mac_override === ''"
+                        @click="applyField('input_if', 'mac_override', '')">
+                        Restore
+                    </button>
+                </div>
+                <span class="validation-hint" x-show="draft.input_if.mac_override !== '' && !isValidMac(draft.input_if.mac_override)">
+                    Format required: XX:XX:XX:XX:XX:XX (hexadecimal)
+                </span>
+            </div>
+        </div>
+
+        <!-- Context Menu 2: Output Interface -->
+        <div class="context-panel" x-show="selectedNode === 'output'" x-cloak>
+            <h3 class="context-panel-title">Output Interface (Workstation)</h3>
+
+            <!-- Interface Dropdown with Mutual Exclusion -->
+            <div class="context-option-group">
+                <label for="output_if_select" class="context-label">
+                    Network Interface
+                    <span class="saved-hint" x-text="'(Current: ' + (savedConfig.output_if.interface || 'None selected') + ')'"></span>
+                </label>
+                <div class="context-control-row">
+                    <select id="output_if_select" class="context-select" x-model="draft.output_if.interface">
+                        <option value="">None selected</option>
+                        <template x-for="iface in availableInterfacesFor('output')" :key="iface">
+                            <option :value="iface" x-text="iface" :selected="draft.output_if.interface === iface"></option>
+                        </template>
+                    </select>
+                    <button
+                        type="button"
+                        class="button button-apply"
+                        x-show="canApplySelect('output_if', 'interface')"
+                        @click="applyField('output_if', 'interface', draft.output_if.interface)">
+                        Apply
+                    </button>
+                </div>
+            </div>
+
+            <!-- Override MAC Address Input -->
+            <div class="context-option-group">
+                <label for="output_if_mac" class="context-label">Override MAC Address</label>
+                <div class="context-control-row">
+                    <input
+                        type="text"
+                        id="output_if_mac"
+                        class="form-input context-input"
+                        :placeholder="savedConfig.output_if.mac_override || 'None (factory MAC)'"
+                        x-model="draft.output_if.mac_override">
+                    <button
+                        type="button"
+                        class="button button-apply"
+                        x-show="canApplyMac('output_if')"
+                        @click="applyField('output_if', 'mac_override', draft.output_if.mac_override)">
+                        Apply
+                    </button>
+                    <button
+                        type="button"
+                        class="button button-secondary button-restore"
+                        x-show="savedConfig.output_if.mac_override !== '' && draft.output_if.mac_override === ''"
+                        @click="applyField('output_if', 'mac_override', '')">
+                        Restore
+                    </button>
+                </div>
+                <span class="validation-hint" x-show="draft.output_if.mac_override !== '' && !isValidMac(draft.output_if.mac_override)">
+                    Format required: XX:XX:XX:XX:XX:XX (hexadecimal)
+                </span>
+            </div>
+        </div>
+
+        <!-- Context Menu 3: VPN Server -->
+        <div class="context-panel" x-show="selectedNode === 'vpn'" x-cloak>
+            <h3 class="context-panel-title">VPN Server Tunnel Options</h3>
+
+            <div class="context-option-group">
+                <label for="vpn_server_ip" class="context-label">Server Public IP</label>
+                <div class="context-control-row">
+                    <input
+                        type="text"
+                        id="vpn_server_ip"
+                        class="form-input context-input"
+                        :placeholder="savedConfig.vpn.server_ip || 'Not configured'"
+                        x-model="draft.vpn.server_ip">
+                    <button
+                        type="button"
+                        class="button button-apply"
+                        x-show="canApplyText('vpn', 'server_ip')"
+                        @click="applyField('vpn', 'server_ip', draft.vpn.server_ip)">
+                        Apply
+                    </button>
+                </div>
+            </div>
+
+            <div class="context-option-group">
+                <label for="vpn_server_port" class="context-label">WireGuard Port</label>
+                <div class="context-control-row">
+                    <input
+                        type="text"
+                        id="vpn_server_port"
+                        class="form-input context-input"
+                        :placeholder="savedConfig.vpn.server_port || 'Not configured'"
+                        x-model="draft.vpn.server_port">
+                    <button
+                        type="button"
+                        class="button button-apply"
+                        x-show="canApplyPort()"
+                        @click="applyField('vpn', 'server_port', draft.vpn.server_port)">
+                        Apply
+                    </button>
+                </div>
+            </div>
+
+            <div class="context-option-group">
+                <label for="vpn_allowed_ips" class="context-label">AllowedIPs</label>
+                <div class="context-control-row">
+                    <input
+                        type="text"
+                        id="vpn_allowed_ips"
+                        class="form-input context-input"
+                        :placeholder="savedConfig.vpn.allowed_ips || '0.0.0.0/0'"
+                        x-model="draft.vpn.allowed_ips">
+                    <button
+                        type="button"
+                        class="button button-apply"
+                        x-show="canApplyText('vpn', 'allowed_ips')"
+                        @click="applyField('vpn', 'allowed_ips', draft.vpn.allowed_ips)">
+                        Apply
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Context Menu 4: STLTH Bridge Core (Routing Mode, Toggles & Blocked Domains) -->
+        <div class="context-panel" x-show="selectedNode === 'bridge'" x-cloak>
+            <h3 class="context-panel-title">STLTH Bridge Core Options</h3>
+
+            <!-- 1. Routing Mode Dropdown -->
+            <div class="context-option-group">
+                <label for="bridge_routing_mode" class="context-label">
+                    Routing Mode
+                    <span class="saved-hint" x-text="'(Current: ' + formatRoutingMode(savedConfig.routing_mode) + ')'"></span>
+                </label>
+                <div class="context-control-row">
+                    <select id="bridge_routing_mode" class="context-select" x-model="draft.bridge.routing_mode">
+                        <option value="no_connection">No Connection</option>
+                        <option value="passthrough">Passthrough</option>
+                        <option value="vpn_tunnel">VPN Tunnel</option>
+                    </select>
+                    <button
+                        type="button"
+                        class="button button-apply"
+                        x-show="draft.bridge.routing_mode !== savedConfig.routing_mode"
+                        @click="applyField('bridge', 'routing_mode', draft.bridge.routing_mode)">
+                        Apply
+                    </button>
+                </div>
+            </div>
+
+            <!-- 2. Kill Switch Toggle -->
+            <div class="toggle-row">
+                <div class="toggle-info">
+                    <span class="context-label">Kill Switch</span>
+                    <span class="toggle-desc">Block all egress traffic if the VPN tunnel drops.</span>
+                </div>
+                <button
+                    type="button"
+                    role="switch"
+                    :aria-checked="savedConfig.modules.kill_switch.toString()"
+                    class="toggle-switch"
+                    :class="{ 'is-active': savedConfig.modules.kill_switch }"
+                    @click="toggleModule('kill_switch')">
+                    <span class="toggle-knob"></span>
+                    <span class="toggle-state" x-text="savedConfig.modules.kill_switch ? 'ON' : 'OFF'"></span>
+                </button>
+            </div>
+
+            <!-- 3. Ad Blocking Toggle -->
+            <div class="toggle-row">
+                <div class="toggle-info">
+                    <span class="context-label">Ad Blocking</span>
+                    <span class="toggle-desc">Filter advertising domains at the local DNS level.</span>
+                </div>
+                <button
+                    type="button"
+                    role="switch"
+                    :aria-checked="savedConfig.modules.ad_blocking.toString()"
+                    class="toggle-switch"
+                    :class="{ 'is-active': savedConfig.modules.ad_blocking }"
+                    @click="toggleModule('ad_blocking')">
+                    <span class="toggle-knob"></span>
+                    <span class="toggle-state" x-text="savedConfig.modules.ad_blocking ? 'ON' : 'OFF'"></span>
+                </button>
+            </div>
+
+            <!-- 4. Blocked Domains Input (comma-separated) -->
+            <div class="context-option-group">
+                <label for="bridge_blocked_domains" class="context-label">Blocked Domains</label>
+                <div class="context-control-row">
+                    <input
+                        type="text"
+                        id="bridge_blocked_domains"
+                        class="form-input context-input"
+                        :placeholder="savedConfig.modules.blocked_domains.length > 0 ? savedConfig.modules.blocked_domains.join(', ') : 'None (e.g. example.com, ads.net)'"
+                        x-model="draft.bridge.blocked_domains">
+                    <button
+                        type="button"
+                        class="button button-apply"
+                        x-show="canApplyDomains()"
+                        @click="applyField('bridge', 'blocked_domains', draft.bridge.blocked_domains)">
+                        Apply
+                    </button>
+                    <button
+                        type="button"
+                        class="button button-secondary button-restore"
+                        x-show="savedConfig.modules.blocked_domains.length > 0 && draft.bridge.blocked_domains.trim() === ''"
+                        @click="applyField('bridge', 'blocked_domains', '')">
+                        Clear
+                    </button>
+                </div>
+                <span class="validation-hint" x-show="draft.bridge.blocked_domains.trim() !== '' && !areDomainsValid(draft.bridge.blocked_domains)">
+                    Enter valid domain names separated by commas (e.g. example.com, sub.domain.org).
+                </span>
+            </div>
+        </div>
+    </section>
+
+</div>
+
+<script>
+function dashboardController() {
+    const initialRaw = JSON.parse(document.getElementById('bridge-initial-data').textContent);
+
+    return {
+        selectedNode: null,
+        feedbackMessage: '',
+        feedbackType: '',
+        allInterfaces: initialRaw.interfaces || [],
+        savedConfig: initialRaw.config,
+        draft: {
+            bridge: {
+                routing_mode: initialRaw.config.routing_mode || 'no_connection',
+                blocked_domains: ''
+            },
+            input_if: {
+                interface: initialRaw.config.input_if.interface || '',
+                mac_override: ''
+            },
+            output_if: {
+                interface: initialRaw.config.output_if.interface || '',
+                mac_override: ''
+            },
+            vpn: {
+                server_ip: '',
+                server_port: '',
+                allowed_ips: ''
+            }
+        },
+
+        selectNode(node) {
+            this.selectedNode = node;
+            this.feedbackMessage = '';
+        },
+
+        formatRoutingMode(mode) {
+            const labels = {
+                'no_connection': 'No Connection',
+                'passthrough': 'Passthrough',
+                'vpn_tunnel': 'VPN Tunnel'
+            };
+            return labels[mode] || mode;
+        },
+
+        // Exclude interface currently chosen on the opposite bridge port
+        availableInterfacesFor(targetRole) {
+            const otherRole = targetRole === 'input' ? 'output_if' : 'input_if';
+            const otherDraft = this.draft[otherRole].interface;
+            const otherSaved = this.savedConfig[otherRole].interface;
+
+            return this.allInterfaces.filter((iface) => {
+                return iface !== otherDraft && iface !== otherSaved;
+            });
+        },
+
+        isValidMac(value) {
+            return /^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/.test(value.trim());
+        },
+
+        areDomainsValid(rawValue) {
+            const items = rawValue.split(',').map((d) => d.trim().toLowerCase()).filter(Boolean);
+            if (items.length === 0) {
+                return false;
+            }
+            const domainRegex = /^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$/;
+            return items.every((d) => domainRegex.test(d));
+        },
+
+        canApplyDomains() {
+            const raw = this.draft.bridge.blocked_domains.trim();
+            if (raw === '' || !this.areDomainsValid(raw)) {
+                return false;
+            }
+            const normalizedNew = raw.split(',').map((d) => d.trim().toLowerCase()).filter(Boolean).join(', ');
+            const normalizedOld = (this.savedConfig.modules.blocked_domains || []).join(', ');
+            return normalizedNew !== normalizedOld;
+        },
+
+        canApplySelect(section, field) {
+            return this.draft[section][field] !== (this.savedConfig[section][field] || '');
+        },
+
+        canApplyMac(section) {
+            const val = this.draft[section].mac_override.trim();
+            const oldVal = (this.savedConfig[section].mac_override || '').trim();
+            return val !== '' && val.toLowerCase() !== oldVal.toLowerCase() && this.isValidMac(val);
+        },
+
+        canApplyText(section, field) {
+            const val = this.draft[section][field].trim();
+            const oldVal = (this.savedConfig[section][field] || '').trim();
+            return val !== '' && val !== oldVal;
+        },
+
+        canApplyPort() {
+            const val = this.draft.vpn.server_port.trim();
+            const oldVal = (this.savedConfig.vpn.server_port || '').trim();
+            if (val === '' || val === oldVal || !/^\d+$/.test(val)) {
+                return false;
+            }
+            const num = Number(val);
+            return num >= 1 && num <= 65535;
+        },
+
+        async toggleModule(moduleName) {
+            const newState = !this.savedConfig.modules[moduleName];
+            await this.applyField('bridge', moduleName, newState);
+        },
+
+        async applyField(section, field, rawValue) {
+            this.feedbackMessage = '';
+            const payloadValue = typeof rawValue === 'string' ? rawValue.trim() : rawValue;
+
+            try {
+                const response = await fetch("{{ url_for('dashboard.update_config') }}", {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        section: section,
+                        field: field,
+                        value: payloadValue
+                    })
+                });
+
+                const data = await response.json();
+
+                if (response.status === 401 && data.redirect) {
+                    window.location.href = data.redirect;
+                    return;
+                }
+
+                if (!response.ok) {
+                    this.feedbackType = 'is-error';
+                    this.feedbackMessage = data.message || 'Failed to update configuration.';
+                    return;
+                }
+
+                // Update saved config so placeholders immediately reflect the new persisted values
+                this.savedConfig = data.config;
+
+                if (section === 'bridge') {
+                    if (field === 'routing_mode') {
+                        this.draft.bridge.routing_mode = data.config.routing_mode;
+                    } else if (field === 'blocked_domains') {
+                        this.draft.bridge.blocked_domains = '';
+                    }
+                } else if (field === 'interface') {
+                    this.draft[section].interface = data.config[section].interface;
+                } else {
+                    this.draft[section][field] = '';
+                }
+
+                this.feedbackType = 'is-success';
+                this.feedbackMessage = 'Configuration saved.';
+            } catch (err) {
+                this.feedbackType = 'is-error';
+                this.feedbackMessage = 'Communication error with bridge backend.';
+            }
+        }
+    };
+}
+</script>
+{% endblock %}

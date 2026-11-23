@@ -3,16 +3,13 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{% block title %}STLTH Router{% endblock %}</title>
-
-    <!-- Link local CSS stylesheet -->
+    <title>{% block title %}STLTH{% endblock %}</title>
+    <!-- Global base stylesheet -->
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
-
-    <!-- Load local Alpine.js for reactive UI interactions -->
+    <!-- Slot for view-specific stylesheets (e.g., dashboard.css) -->
+    {% block head %}{% endblock %}
+    <!-- Local Alpine.js bundle for offline operation -->
     <script defer src="{{ url_for('static', filename='js/alpine.min.js') }}"></script>
-
-    <!-- Favicon -->
-    <link style="fill:white" rel="icon" href="{{ url_for('static', filename='img/favicon.ico') }}" type="image/x-icon">
 </head>
 <body>
     <!-- Render top Hero navigation bar only for authenticated sessions -->
