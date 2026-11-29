@@ -144,9 +144,6 @@ def apply_bridge_routing(config: dict) -> dict:
     Configure kernel packet forwarding, NAT, DHCP/DNS on Output IF, and WireGuard tunnel (wg0)
     according to the selected routing mode ('no_connection', 'passthrough', 'vpn_tunnel').
     """
-    subprocess.run(['sysctl', '-qw', 'net.ipv4.conf.all.rp_filter=2'], check=True)
-    subprocess.run(['sysctl', '-qw', 'net.ipv4.conf.default.rp_filter=2'], check=True)
-    subprocess.run(['sysctl', '-qw', 'net.ipv4.conf.wg0.rp_filter=2'], check=True)
     mode = config.get('routing_mode', 'no_connection')
     input_if = config.get('input_if', {}).get('interface', '').strip()
     output_if = config.get('output_if', {}).get('interface', '').strip()
@@ -260,14 +257,19 @@ def apply_bridge_routing(config: dict) -> dict:
             )
             subprocess.run(['ip', 'link', 'set', 'mtu', '1420', 'up', 'dev', 'wg0'], check=True, capture_output=True, text=True)
 
-            # 2. Start DHCP/DNS on Output IF with upstream DNS bound to wg0
+            # 2. Set loose reverse-path filtering so return packets on wg0 are not dropped
+            subprocess.run(['sysctl', '-qw', 'net.ipv4.conf.all.rp_filter=2'], check=False)
+            subprocess.run(['sysctl', '-qw', 'net.ipv4.conf.default.rp_filter=2'], check=False)
+            subprocess.run(['sysctl', '-qw', 'net.ipv4.conf.wg0.rp_filter=2'], check=False)
+
+            # 3. Start DHCP/DNS on Output IF with upstream DNS bound to wg0
             start_bridge_dhcp_dns(output_if, upstream_iface='wg0')
 
-            # 3. Route all workstation (output_if) traffic into wg0 via dedicated routing table 51820
+            # 4. Route all workstation (output_if) traffic into wg0 via dedicated routing table 51820
             subprocess.run(['ip', 'route', 'add', 'default', 'dev', 'wg0', 'table', WG_ROUTING_TABLE], check=True, capture_output=True, text=True)
             subprocess.run(['ip', 'rule', 'add', 'iif', output_if, 'table', WG_ROUTING_TABLE, 'priority', '100'], check=True, capture_output=True, text=True)
 
-            # 4. Enable IPv4 forwarding, clamp TCP MSS to wg0 PMTU, and masquerade behind wg0
+            # 5. Enable IPv4 forwarding, clamp TCP MSS to wg0 PMTU, and masquerade behind wg0
             subprocess.run(['sysctl', '-qw', 'net.ipv4.ip_forward=1'], check=True)
             subprocess.run(
                 [
