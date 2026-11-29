@@ -24,6 +24,14 @@ STATE_DIR = '/var/lib/stlth'
 FACTORY_MAC_STORE = os.path.join(STATE_DIR, 'factory_macs.json')
 WG_ROUTING_TABLE = '51820'
 
+# Dedicated LAN subnet served on Output IF (workstation port)
+BRIDGE_LAN_IP = '192.168.50.1'
+BRIDGE_LAN_CIDR = '192.168.50.1/24'
+BRIDGE_DHCP_RANGE = '192.168.50.10,192.168.50.100,255.255.255.0,12h'
+DNSMASQ_CONF_PATH = os.path.join(SOCKET_DIR, 'dnsmasq.conf')
+DNSMASQ_PID_PATH = os.path.join(SOCKET_DIR, 'dnsmasq.pid')
+DNSMASQ_LEASE_PATH = os.path.join(SOCKET_DIR, 'dnsmasq.leases')
+
 # Standard IEEE 802 MAC-48 colon-separated hexadecimal format
 MAC_REGEX = re.compile(r'^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$')
 # Strict Linux network interface name pattern (IFNAMSIZ limit is 15 chars)
@@ -36,13 +44,66 @@ logging.basicConfig(
 logger = logging.getLogger('stlth-daemon')
 
 
+def stop_bridge_dhcp_dns() -> None:
+    """Terminate the bridge-managed dnsmasq instance if running."""
+    if os.path.exists(DNSMASQ_PID_PATH):
+        try:
+            with open(DNSMASQ_PID_PATH, 'r', encoding='utf-8') as pf:
+                pid = int(pf.read().strip())
+            os.kill(pid, signal.SIGTERM)
+        except (OSError, ValueError):
+            pass
+        if os.path.exists(DNSMASQ_PID_PATH):
+            os.remove(DNSMASQ_PID_PATH)
+
+
+def start_bridge_dhcp_dns(output_if: str, upstream_iface: str) -> None:
+    """
+    Launch an isolated dnsmasq instance bound strictly to output_if for DHCP and DNS.
+    Binds upstream DNS queries to upstream_iface (wg0 or input_if) to prevent DNS leaks.
+    """
+    stop_bridge_dhcp_dns()
+
+    if not shutil.which('dnsmasq'):
+        raise RuntimeError('dnsmasq is not installed. Run: sudo apt install -y dnsmasq')
+
+    conf_lines = [
+        'port=53',
+        f'interface={output_if}',
+        'except-interface=lo',
+        'bind-interfaces',
+        'domain-needed',
+        'bogus-priv',
+        'no-resolv',
+        f'server=1.1.1.1@{upstream_iface}',
+        f'server=9.9.9.9@{upstream_iface}',
+        f'dhcp-range={BRIDGE_DHCP_RANGE}',
+        f'dhcp-option=option:router,{BRIDGE_LAN_IP}',
+        f'dhcp-option=option:dns-server,{BRIDGE_LAN_IP}',
+        f'dhcp-leasefile={DNSMASQ_LEASE_PATH}',
+        f'pid-file={DNSMASQ_PID_PATH}'
+    ]
+
+    with open(DNSMASQ_CONF_PATH, 'w', encoding='utf-8') as cf:
+        cf.write('\n'.join(conf_lines) + '\n')
+    os.chmod(DNSMASQ_CONF_PATH, 0o644)
+
+    subprocess.run(
+        ['dnsmasq', f'--conf-file={DNSMASQ_CONF_PATH}'],
+        check=True,
+        capture_output=True,
+        text=True
+    )
+
+
 def teardown_wireguard() -> None:
     """Remove the wg0 virtual interface if it currently exists."""
     subprocess.run(['ip', 'link', 'del', 'dev', 'wg0'], check=False, capture_output=True)
 
 
 def flush_bridge_forwarding(output_if: str = '') -> None:
-    """Reset IPv4 forwarding, policy routing rules, and bridge FORWARD/NAT rules."""
+    """Reset IPv4 forwarding, DHCP/DNS service, policy routing rules, and iptables rules."""
+    stop_bridge_dhcp_dns()
     subprocess.run(['sysctl', '-qw', 'net.ipv4.ip_forward=0'], check=False)
     subprocess.run(['iptables', '-F', 'FORWARD'], check=False)
     subprocess.run(['iptables', '-t', 'nat', '-F', 'POSTROUTING'], check=False)
@@ -63,13 +124,18 @@ def flush_bridge_forwarding(output_if: str = '') -> None:
             check=False,
             capture_output=True
         )
+        subprocess.run(
+            ['ip', 'address', 'del', BRIDGE_LAN_CIDR, 'dev', output_if],
+            check=False,
+            capture_output=True
+        )
 
     subprocess.run(['ip', 'route', 'flush', 'table', WG_ROUTING_TABLE], check=False, capture_output=True)
 
 
 def apply_bridge_routing(config: dict) -> dict:
     """
-    Configure kernel packet forwarding, NAT, and WireGuard tunnel (wg0)
+    Configure kernel packet forwarding, NAT, DHCP/DNS on Output IF, and WireGuard tunnel (wg0)
     according to the selected routing mode ('no_connection', 'passthrough', 'vpn_tunnel').
     """
     mode = config.get('routing_mode', 'no_connection')
@@ -77,12 +143,11 @@ def apply_bridge_routing(config: dict) -> dict:
     output_if = config.get('output_if', {}).get('interface', '').strip()
     vpn = config.get('vpn', {})
 
-    # Always reset previous forwarding rules, policy routing, and wg0 interface first
+    # Always reset previous forwarding rules, DHCP/DNS daemon, policy routing, and wg0 interface first
     flush_bridge_forwarding(output_if)
     teardown_wireguard()
 
     if mode == 'no_connection':
-        # Explicitly drop any transit packets between assigned bridge ports
         if input_if and output_if and IFACE_REGEX.match(input_if) and IFACE_REGEX.match(output_if):
             subprocess.run(['iptables', '-A', 'FORWARD', '-i', output_if, '-o', input_if, '-j', 'DROP'], check=False)
             subprocess.run(['iptables', '-A', 'FORWARD', '-i', input_if, '-o', output_if, '-j', 'DROP'], check=False)
@@ -99,15 +164,17 @@ def apply_bridge_routing(config: dict) -> dict:
         if not IFACE_REGEX.match(iface) or not os.path.isdir(os.path.join('/sys/class/net', iface)):
             return {'status': 'error', 'message': f'Interface {iface} does not exist.'}
 
-    # Ensure both physical interfaces are administratively UP
+    # Bring up both physical interfaces and assign the LAN gateway IP to Output IF
     try:
         subprocess.run(['ip', 'link', 'set', 'dev', input_if, 'up'], check=True, capture_output=True, text=True)
         subprocess.run(['ip', 'link', 'set', 'dev', output_if, 'up'], check=True, capture_output=True, text=True)
+        subprocess.run(['ip', 'address', 'replace', BRIDGE_LAN_CIDR, 'dev', output_if], check=True, capture_output=True, text=True)
     except subprocess.CalledProcessError as exc:
-        return {'status': 'error', 'message': f'Failed to bring interfaces up: {exc.stderr.strip()}'}
+        return {'status': 'error', 'message': f'Failed to configure bridge interfaces: {exc.stderr.strip()}'}
 
     if mode == 'passthrough':
         try:
+            start_bridge_dhcp_dns(output_if, upstream_iface=input_if)
             subprocess.run(['sysctl', '-qw', 'net.ipv4.ip_forward=1'], check=True)
             subprocess.run(
                 ['iptables', '-A', 'FORWARD', '-i', output_if, '-o', input_if, '-j', 'ACCEPT'],
@@ -124,7 +191,7 @@ def apply_bridge_routing(config: dict) -> dict:
                 ['iptables', '-t', 'nat', '-A', 'POSTROUTING', '-o', input_if, '-j', 'MASQUERADE'],
                 check=True
             )
-        except subprocess.CalledProcessError as exc:
+        except (subprocess.CalledProcessError, RuntimeError) as exc:
             flush_bridge_forwarding(output_if)
             return {'status': 'error', 'message': f'Failed to configure passthrough forwarding: {exc}'}
 
@@ -133,6 +200,7 @@ def apply_bridge_routing(config: dict) -> dict:
 
     if mode == 'vpn_tunnel':
         if not shutil.which('wg'):
+            flush_bridge_forwarding(output_if)
             return {
                 'status': 'error',
                 'message': 'WireGuard CLI (wg) is not installed. Install package wireguard-tools.'
@@ -140,6 +208,7 @@ def apply_bridge_routing(config: dict) -> dict:
 
         required_keys = ('server_pubkey', 'server_ip', 'server_port', 'tunnel_ip', 'private_key')
         if any(not str(vpn.get(k, '')).strip() for k in required_keys):
+            flush_bridge_forwarding(output_if)
             return {
                 'status': 'error',
                 'message': 'Incomplete WireGuard configuration. Fill all VPN Server fields first.'
@@ -148,6 +217,7 @@ def apply_bridge_routing(config: dict) -> dict:
         try:
             ipaddress.ip_interface(vpn['tunnel_ip'].strip())
         except ValueError:
+            flush_bridge_forwarding(output_if)
             return {'status': 'error', 'message': 'Invalid Bridge Tunnel IP CIDR.'}
 
         allowed_ips = vpn.get('allowed_ips', '0.0.0.0/0').strip() or '0.0.0.0/0'
@@ -178,11 +248,14 @@ def apply_bridge_routing(config: dict) -> dict:
             )
             subprocess.run(['ip', 'link', 'set', 'mtu', '1420', 'up', 'dev', 'wg0'], check=True, capture_output=True, text=True)
 
-            # 2. Route all workstation (output_if) traffic into wg0 via dedicated routing table 51820
+            # 2. Start DHCP/DNS on Output IF with upstream DNS bound to wg0
+            start_bridge_dhcp_dns(output_if, upstream_iface='wg0')
+
+            # 3. Route all workstation (output_if) traffic into wg0 via dedicated routing table 51820
             subprocess.run(['ip', 'route', 'add', 'default', 'dev', 'wg0', 'table', WG_ROUTING_TABLE], check=True, capture_output=True, text=True)
             subprocess.run(['ip', 'rule', 'add', 'iif', output_if, 'table', WG_ROUTING_TABLE, 'priority', '100'], check=True, capture_output=True, text=True)
 
-            # 3. Enable IPv4 forwarding and masquerade workstation traffic behind the wg0 tunnel IP
+            # 4. Enable IPv4 forwarding and masquerade workstation traffic behind the wg0 tunnel IP
             subprocess.run(['sysctl', '-qw', 'net.ipv4.ip_forward=1'], check=True)
             subprocess.run(['iptables', '-A', 'FORWARD', '-i', output_if, '-o', 'wg0', '-j', 'ACCEPT'], check=True)
             subprocess.run(
@@ -194,8 +267,8 @@ def apply_bridge_routing(config: dict) -> dict:
             )
             subprocess.run(['iptables', '-t', 'nat', '-A', 'POSTROUTING', '-o', 'wg0', '-j', 'MASQUERADE'], check=True)
 
-        except subprocess.CalledProcessError as exc:
-            err_detail = exc.stderr.strip() if exc.stderr else str(exc)
+        except (subprocess.CalledProcessError, RuntimeError) as exc:
+            err_detail = exc.stderr.strip() if getattr(exc, 'stderr', None) else str(exc)
             logger.error('Failed to establish WireGuard tunnel: %s', err_detail)
             teardown_wireguard()
             flush_bridge_forwarding(output_if)
@@ -489,6 +562,7 @@ def main() -> None:
     try:
         server.serve_forever()
     finally:
+        stop_bridge_dhcp_dns()
         server.server_close()
         if os.path.exists(SOCKET_PATH):
             os.remove(SOCKET_PATH)
