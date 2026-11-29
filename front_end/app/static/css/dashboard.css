@@ -507,6 +507,10 @@
    Real-Time VPN Tunnel Network Statistics Bar
    ========================================================================== */
 
+/* ==========================================================================
+   Real-Time VPN Tunnel Network Statistics Bar (Distinct Color Cards)
+   ========================================================================== */
+
 .dashboard-card.dashboard-top-card.stats-bar {
     grid-column: 1 / -1;
     display: flex;
@@ -514,8 +518,8 @@
     justify-content: space-between;
     gap: 1.25rem;
     min-height: 4.75rem;
-    padding: 0.85rem 1.75rem;
-    background-color: #d8f3dc;
+    padding: 0.95rem 1.75rem;
+    background-color: var(--color-white);
 }
 
 .dashboard-card.dashboard-top-card.stats-bar.is-inactive {
@@ -533,7 +537,7 @@
 .stats-metrics-grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 1rem;
+    gap: 1.15rem;
     width: 100%;
 }
 
@@ -542,31 +546,80 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 0.2rem;
-    padding: 0.5rem 0.85rem;
-    background-color: var(--color-white);
+    gap: 0.25rem;
+    padding: 0.65rem 1rem;
     border: 2px solid var(--color-border-dark);
-    border-radius: 10px;
-    box-shadow: var(--color-border-dark) 2px 2px 0 0;
+    border-radius: 12px;
+    box-shadow: var(--color-border-dark) 3px 3px 0 0;
+}
+
+/* Download card: Emerald Mint */
+.stat-metric-box.metric-download {
+    background-color: #d8f3dc;
+    border-color: #1b4332;
+    box-shadow: #1b4332 3px 3px 0 0;
+}
+
+.metric-download .stat-metric-label {
+    color: #2d6a4f;
+}
+
+.metric-download .stat-metric-value {
+    color: #1b4332;
+}
+
+/* Upload card: Sky Cyan */
+.stat-metric-box.metric-upload {
+    background-color: #dbeafe;
+    border-color: #1e3a8a;
+    box-shadow: #1e3a8a 3px 3px 0 0;
+}
+
+.metric-upload .stat-metric-label {
+    color: #1d4ed8;
+}
+
+.metric-upload .stat-metric-value {
+    color: #1e3a8a;
+}
+
+/* Packet Loss card: Warm Amber (transitions to Crimson when loss > 0%) */
+.stat-metric-box.metric-loss {
+    background-color: #fef3c7;
+    border-color: #92400e;
+    box-shadow: #92400e 3px 3px 0 0;
+}
+
+.metric-loss .stat-metric-label {
+    color: #b45309;
+}
+
+.metric-loss .stat-metric-value {
+    color: #78350f;
+}
+
+.stat-metric-box.metric-loss.is-loss-warn {
+    background-color: var(--color-error-bg);
+    border-color: var(--color-error-border);
+    box-shadow: var(--color-error-border) 3px 3px 0 0;
+}
+
+.metric-loss.is-loss-warn .stat-metric-label,
+.metric-loss.is-loss-warn .stat-metric-value {
+    color: var(--color-error-text);
 }
 
 .stat-metric-label {
     font-size: 0.78rem;
-    font-weight: 700;
+    font-weight: 800;
     text-transform: uppercase;
-    letter-spacing: 0.04em;
-    color: var(--color-l2);
+    letter-spacing: 0.05em;
 }
 
 .stat-metric-value {
-    font-size: 1.2rem;
+    font-size: 1.3rem;
     font-weight: 800;
-    color: var(--color-l1);
     font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-}
-
-.stat-metric-value.is-loss-warn {
-    color: var(--color-error-text);
 }
 
 @media (max-width: 700px) {

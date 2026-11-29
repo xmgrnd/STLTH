@@ -30,22 +30,17 @@
         <!-- Shown in real time (polled every 2s) when VPN Tunnel mode is active -->
         <template x-if="savedConfig.routing_mode === 'vpn_tunnel'">
             <div class="stats-metrics-grid">
-                <div class="stat-metric-box">
+                <div class="stat-metric-box metric-download">
                     <span class="stat-metric-label">Download</span>
                     <span class="stat-metric-value" x-text="stats.downloadMbps.toFixed(2) + ' Mbps'">0.00 Mbps</span>
                 </div>
-                <div class="stat-metric-box">
+                <div class="stat-metric-box metric-upload">
                     <span class="stat-metric-label">Upload</span>
                     <span class="stat-metric-value" x-text="stats.uploadMbps.toFixed(2) + ' Mbps'">0.00 Mbps</span>
                 </div>
-                <div class="stat-metric-box">
+                <div class="stat-metric-box metric-loss" :class="{ 'is-loss-warn': stats.packetLoss > 0 }">
                     <span class="stat-metric-label">Packet Loss</span>
-                    <span
-                        class="stat-metric-value"
-                        :class="{ 'is-loss-warn': stats.packetLoss > 0 }"
-                        x-text="stats.packetLoss.toFixed(1) + ' %'">
-                        0.0 %
-                    </span>
+                    <span class="stat-metric-value" x-text="stats.packetLoss.toFixed(1) + ' %'">0.0 %</span>
                 </div>
             </div>
         </template>
