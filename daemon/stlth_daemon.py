@@ -102,11 +102,14 @@ def teardown_wireguard() -> None:
 
 
 def flush_bridge_forwarding(output_if: str = '') -> None:
-    """Reset IPv4 forwarding, DHCP/DNS service, policy routing rules, and iptables rules."""
+    """Reset IPv4/IPv6 forwarding, DHCP/DNS service, policy routing rules, and iptables rules."""
     stop_bridge_dhcp_dns()
     subprocess.run(['sysctl', '-qw', 'net.ipv4.ip_forward=0'], check=False)
+    subprocess.run(['sysctl', '-qw', 'net.ipv6.conf.all.forwarding=0'], check=False)
     subprocess.run(['iptables', '-F', 'FORWARD'], check=False)
     subprocess.run(['iptables', '-t', 'nat', '-F', 'POSTROUTING'], check=False)
+    subprocess.run(['iptables', '-t', 'mangle', '-F', 'FORWARD'], check=False)
+    subprocess.run(['ip6tables', '-F', 'FORWARD'], check=False)
 
     # Remove any policy-based routing rules targeting the WireGuard table
     while True:
@@ -124,8 +127,11 @@ def flush_bridge_forwarding(output_if: str = '') -> None:
             check=False,
             capture_output=True
         )
+
+    # Strip the bridge LAN subnet from all interfaces to prevent stale duplicate routes
+    for iface_info in get_system_interfaces():
         subprocess.run(
-            ['ip', 'address', 'del', BRIDGE_LAN_CIDR, 'dev', output_if],
+            ['ip', 'address', 'del', BRIDGE_LAN_CIDR, 'dev', iface_info['name']],
             check=False,
             capture_output=True
         )
@@ -138,6 +144,9 @@ def apply_bridge_routing(config: dict) -> dict:
     Configure kernel packet forwarding, NAT, DHCP/DNS on Output IF, and WireGuard tunnel (wg0)
     according to the selected routing mode ('no_connection', 'passthrough', 'vpn_tunnel').
     """
+    subprocess.run(['sysctl', '-qw', 'net.ipv4.conf.all.rp_filter=2'], check=True)
+    subprocess.run(['sysctl', '-qw', 'net.ipv4.conf.default.rp_filter=2'], check=True)
+    subprocess.run(['sysctl', '-qw', 'net.ipv4.conf.wg0.rp_filter=2'], check=True)
     mode = config.get('routing_mode', 'no_connection')
     input_if = config.get('input_if', {}).get('interface', '').strip()
     output_if = config.get('output_if', {}).get('interface', '').strip()
@@ -146,6 +155,9 @@ def apply_bridge_routing(config: dict) -> dict:
     # Always reset previous forwarding rules, DHCP/DNS daemon, policy routing, and wg0 interface first
     flush_bridge_forwarding(output_if)
     teardown_wireguard()
+
+    # Block IPv6 transit forwarding unconditionally to prevent IPv6 leaks outside the IPv4 tunnel
+    subprocess.run(['ip6tables', '-A', 'FORWARD', '-j', 'DROP'], check=False)
 
     if mode == 'no_connection':
         if input_if and output_if and IFACE_REGEX.match(input_if) and IFACE_REGEX.match(output_if):
@@ -255,8 +267,16 @@ def apply_bridge_routing(config: dict) -> dict:
             subprocess.run(['ip', 'route', 'add', 'default', 'dev', 'wg0', 'table', WG_ROUTING_TABLE], check=True, capture_output=True, text=True)
             subprocess.run(['ip', 'rule', 'add', 'iif', output_if, 'table', WG_ROUTING_TABLE, 'priority', '100'], check=True, capture_output=True, text=True)
 
-            # 4. Enable IPv4 forwarding and masquerade workstation traffic behind the wg0 tunnel IP
+            # 4. Enable IPv4 forwarding, clamp TCP MSS to wg0 PMTU, and masquerade behind wg0
             subprocess.run(['sysctl', '-qw', 'net.ipv4.ip_forward=1'], check=True)
+            subprocess.run(
+                [
+                    'iptables', '-t', 'mangle', '-A', 'FORWARD',
+                    '-o', 'wg0', '-p', 'tcp', '--tcp-flags', 'SYN,RST', 'SYN',
+                    '-j', 'TCPMSS', '--clamp-mss-to-pmtu'
+                ],
+                check=True
+            )
             subprocess.run(['iptables', '-A', 'FORWARD', '-i', output_if, '-o', 'wg0', '-j', 'ACCEPT'], check=True)
             subprocess.run(
                 [

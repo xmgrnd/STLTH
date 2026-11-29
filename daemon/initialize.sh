@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+#fresh setup
+sudo apt update && sudo apt install -y wireguard-tools iptables dnsmasq
+sudo systemctl disable --now dnsmasq
+sudo nmcli dev set eth1 managed no 2>/dev/null || true
+
 # Create the shared IPC group idempotently
 sudo groupadd --system --force stlth
 
