@@ -1,6 +1,7 @@
 from datetime import timedelta
 import json
 import os
+import tempfile
 from flask import Blueprint, current_app, redirect, render_template, request, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -33,11 +34,21 @@ def is_registered() -> bool:
 
 
 def save_password_hash(password_hash: str) -> None:
-    """Persist the hashed password to auth.json with restricted file permissions."""
+    """Atomically persist the hashed password to auth.json with restricted file permissions."""
     config_path = get_config_path()
-    with open(config_path, 'w', encoding='utf-8') as f:
-        json.dump({'password_hash': password_hash}, f, indent=4)
-    os.chmod(config_path, 0o600)
+    directory = os.path.dirname(config_path)
+    fd, temp_path = tempfile.mkstemp(dir=directory, prefix='.auth_cfg_', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as tmp_file:
+            json.dump({'password_hash': password_hash}, tmp_file, indent=4)
+            tmp_file.flush()
+            os.fsync(tmp_file.fileno())
+        os.chmod(temp_path, 0o600)
+        os.replace(temp_path, config_path)
+    except Exception:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+        raise
 
 
 @auth_bp.before_app_request
@@ -145,6 +156,7 @@ def logout():
 def change_password():
     """Handle password modification for an already configured bridge."""
     error = None
+    success = None
 
     if request.method == 'POST':
         current_password = request.form.get('current_password', '')
@@ -160,11 +172,20 @@ def change_password():
             error = "New passwords are not identical."
         elif not is_password_complex_enough(new_password):
             error = "New password complexity does not meet the requirements."
+        elif check_password_hash(stored_hash, new_password):
+            error = "New password must differ from the current password."
         else:
             save_password_hash(generate_password_hash(new_password))
-            return redirect(url_for('dashboard.index'))
 
-    return render_template('change_password.html', error=error)
+            # Refresh session identifier after credential change while preserving login state
+            session.clear()
+            session['is_authenticated'] = True
+            session.permanent = True
+            current_app.permanent_session_lifetime = timedelta(minutes=10)
+
+            success = "Password updated successfully."
+
+    return render_template('change_password.html', error=error, success=success)
 
 
 @auth_bp.route('/factory-reset', methods=['POST'])
