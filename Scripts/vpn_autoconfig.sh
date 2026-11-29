@@ -171,7 +171,7 @@ cat <<EOF | sudo tee ./wg0_server_info.json > /dev/null || error_exit "due to a 
 {
     "server_public_key": "$PUBLIC_KEY",
     "server_address": "$PUBLIC_ADDRESS",
-    "listen_port": "$LISTEN_PORT",
+    "listen_port": "$LISTEN_PORT"
 }
 EOF
 
