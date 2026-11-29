@@ -26,6 +26,7 @@ SOCKET_PATH = os.path.join(SOCKET_DIR, 'daemon.sock')
 STATE_DIR = '/var/lib/stlth'
 FACTORY_MAC_STORE = os.path.join(STATE_DIR, 'factory_macs.json')
 ADBLOCK_LIST_PATH = os.path.join(STATE_DIR, 'adblock.hosts')
+BRIDGE_CONFIG_PATH = '/home/xmgrnd/repos/STLTH/front_end/instance/bridge_config.json'
 WG_ROUTING_TABLE = '51820'
 
 # Dedicated LAN subnet served on Output IF (workstation port)
@@ -261,7 +262,8 @@ def apply_dns_sinkhole_redirect(output_if: str, enabled: bool) -> None:
 
 
 def teardown_wireguard() -> None:
-    """Remove the wg0 virtual interface if it currently exists."""
+    """Bring down and remove the wg0 virtual interface if it currently exists."""
+    subprocess.run(['ip', 'link', 'set', 'dev', 'wg0', 'down'], check=False, capture_output=True)
     subprocess.run(['ip', 'link', 'del', 'dev', 'wg0'], check=False, capture_output=True)
 
 
@@ -271,10 +273,12 @@ def flush_bridge_forwarding(output_if: str = '') -> None:
     subprocess.run(['sysctl', '-qw', 'net.ipv4.ip_forward=0'], check=False)
     subprocess.run(['sysctl', '-qw', 'net.ipv6.conf.all.forwarding=0'], check=False)
     subprocess.run(['iptables', '-F', 'FORWARD'], check=False)
+    subprocess.run(['iptables', '-P', 'FORWARD', 'ACCEPT'], check=False)
     subprocess.run(['iptables', '-t', 'nat', '-F', 'PREROUTING'], check=False)
     subprocess.run(['iptables', '-t', 'nat', '-F', 'POSTROUTING'], check=False)
     subprocess.run(['iptables', '-t', 'mangle', '-F', 'FORWARD'], check=False)
     subprocess.run(['ip6tables', '-F', 'FORWARD'], check=False)
+    subprocess.run(['ip6tables', '-P', 'FORWARD', 'ACCEPT'], check=False)
 
     while True:
         res = subprocess.run(
@@ -300,6 +304,34 @@ def flush_bridge_forwarding(output_if: str = '') -> None:
         )
 
     subprocess.run(['ip', 'route', 'flush', 'table', WG_ROUTING_TABLE], check=False, capture_output=True)
+
+
+def factory_reset_system() -> dict:
+    """
+    Revert all kernel networking state, WireGuard interfaces, routing tables,
+    firewall rules, and overridden MAC addresses back to factory defaults.
+    """
+    flush_bridge_forwarding()
+    teardown_wireguard()
+
+    # Restore original hardware MAC addresses if any interface was spoofed
+    factory_macs = load_factory_macs()
+    for iface, orig_mac in factory_macs.items():
+        if os.path.isdir(os.path.join('/sys/class/net', iface)):
+            try:
+                apply_interface_mac(iface, orig_mac)
+            except Exception as exc:
+                logger.warning('Failed to restore factory MAC on %s during reset: %s', iface, exc)
+
+    for state_file in (FACTORY_MAC_STORE, ADBLOCK_LIST_PATH, DNSMASQ_CONF_PATH, DNSMASQ_LEASE_PATH):
+        if os.path.exists(state_file):
+            try:
+                os.remove(state_file)
+            except OSError as exc:
+                logger.warning('Failed to remove state file %s: %s', state_file, exc)
+
+    logger.info('Completed full system factory reset (WireGuard removed, routing & firewall flushed).')
+    return {'status': 'ok'}
 
 
 def apply_bridge_routing(config: dict) -> dict:
@@ -788,6 +820,8 @@ class DaemonRequestHandler(socketserver.StreamRequestHandler):
                     response = {'status': 'error', 'message': 'Configuration object required.'}
                 else:
                     response = apply_bridge_routing(cfg)
+            elif action == 'factory_reset':
+                response = factory_reset_system()
             elif action == 'update_adblock_list':
                 response = update_adblock_blocklist()
             elif action == 'get_adblock_stats':
@@ -836,6 +870,15 @@ def main() -> None:
 
     signal.signal(signal.SIGTERM, shutdown_handler)
     signal.signal(signal.SIGINT, shutdown_handler)
+
+    if os.path.exists(BRIDGE_CONFIG_PATH):
+        try:
+            with open(BRIDGE_CONFIG_PATH, 'r', encoding='utf-8') as cfg_f:
+                saved_cfg = json.load(cfg_f)
+            apply_bridge_routing(saved_cfg)
+            logger.info('Restored saved bridge routing configuration on startup.')
+        except Exception as exc:
+            logger.error('Failed to restore bridge configuration on startup: %s', exc)
 
     logger.info('Listening on Unix Domain Socket %s', SOCKET_PATH)
     try:

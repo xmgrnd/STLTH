@@ -1,4 +1,5 @@
 from datetime import timedelta
+import copy
 import json
 import os
 import tempfile
@@ -190,13 +191,27 @@ def change_password():
 
 @auth_bp.route('/factory-reset', methods=['POST'])
 def factory_reset():
-    """Revert bridge settings and credentials to pre-first-boot state and clear session."""
+    """Revert bridge settings, network rules, WireGuard state, and credentials to factory defaults."""
+    if not session.get('is_authenticated'):
+        return redirect(url_for('auth.login'))
+
+    from app.dashboard import DEFAULT_BRIDGE_CONFIG, send_daemon_command, write_json_atomic
+
+    try:
+        daemon_resp = send_daemon_command('factory_reset')
+        if daemon_resp.get('status') != 'ok':
+            current_app.logger.error('Daemon factory_reset returned error: %s', daemon_resp.get('message'))
+    except OSError as exc:
+        current_app.logger.error('Daemon unreachable during factory reset: %s', exc)
+
     auth_path = get_config_path()
     bridge_cfg_path = os.path.join(current_app.instance_path, 'bridge_config.json')
 
-    for filepath in (auth_path, bridge_cfg_path):
-        if os.path.exists(filepath):
-            os.remove(filepath)
+    if os.path.exists(auth_path):
+        os.remove(auth_path)
+
+    # Overwrite configuration file with clean default structure
+    write_json_atomic(bridge_cfg_path, copy.deepcopy(DEFAULT_BRIDGE_CONFIG))
 
     session.clear()
     return redirect(url_for('auth.register'))
