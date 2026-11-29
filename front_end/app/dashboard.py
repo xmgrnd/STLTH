@@ -298,6 +298,22 @@ def update_config():
             ok, err_msg, status_code = apply_routing_via_daemon(config)
             if not ok:
                 return jsonify({'status': 'error', 'message': err_msg}), status_code
+            raw_items = [item.strip().lower() for item in value.split(',') if item.strip()]
+            validated_domains = []
+            for domain in raw_items:
+                if not DOMAIN_REGEX.match(domain):
+                    return jsonify({
+                        'status': 'error',
+                        'message': f'Invalid domain format: {domain}'
+                    }), 400
+                if domain not in validated_domains:
+                    validated_domains.append(domain)
+
+            config['modules']['blocked_domains'] = validated_domains
+
+            ok, err_msg, status_code = apply_routing_via_daemon(config)
+            if not ok:
+                return jsonify({'status': 'error', 'message': err_msg}), status_code
 
         elif field == 'blocked_domains':
             if not isinstance(value, str):
@@ -524,4 +540,33 @@ def generate_vpn_keys():
         'status': 'ok',
         'message': 'Generated new WireGuard client keypair.',
         'config': config
+    }), 200
+
+@dashboard_bp.route('/api/modules/update-adblock', methods=['POST'])
+def update_adblock_list():
+    """Download the latest community ad-blocking hosts list and reload dnsmasq sinkhole."""
+    if not session.get('is_authenticated'):
+        return jsonify({'status': 'unauthorized', 'redirect': url_for('auth.login')}), 401
+
+    try:
+        daemon_resp = send_daemon_command('update_adblock_list')
+    except OSError as exc:
+        return jsonify({'status': 'error', 'message': f'System daemon unreachable: {exc}'}), 503
+
+    if daemon_resp.get('status') != 'ok':
+        return jsonify({
+            'status': 'error',
+            'message': daemon_resp.get('message', 'Failed to update ad-blocking list.')
+        }), 502
+
+    config = load_or_create_bridge_config()
+    if config.get('modules', {}).get('ad_blocking'):
+        ok, err_msg, status_code = apply_routing_via_daemon(config)
+        if not ok:
+            return jsonify({'status': 'error', 'message': err_msg}), status_code
+
+    rules_count = daemon_resp.get('rules_count', 0)
+    return jsonify({
+        'status': 'ok',
+        'message': f'Ad-blocking list updated ({rules_count} domains loaded).'
     }), 200

@@ -458,22 +458,31 @@
                 </button>
             </div>
 
-            <!-- 3. Ad Blocking Toggle -->
+            <!-- 3. Ad Blocking Toggle & Filter List Update -->
             <div class="toggle-row">
                 <div class="toggle-info">
                     <span class="context-label">Ad Blocking</span>
-                    <span class="toggle-desc">Filter advertising domains at the local DNS level.</span>
+                    <span class="toggle-desc">Filter advertising domains via local DNS sinkhole.</span>
                 </div>
-                <button
-                    type="button"
-                    role="switch"
-                    :aria-checked="savedConfig.modules.ad_blocking.toString()"
-                    class="toggle-switch"
-                    :class="{ 'is-active': savedConfig.modules.ad_blocking }"
-                    @click="toggleModule('ad_blocking')">
-                    <span class="toggle-knob"></span>
-                    <span class="toggle-state" x-text="savedConfig.modules.ad_blocking ? 'ON' : 'OFF'"></span>
-                </button>
+                <div class="context-control-row" style="width: auto;">
+                    <button
+                        type="button"
+                        class="button button-secondary button-restore"
+                        x-show="savedConfig.modules.ad_blocking"
+                        @click="updateAdblockList()">
+                        Update List
+                    </button>
+                    <button
+                        type="button"
+                        role="switch"
+                        :aria-checked="savedConfig.modules.ad_blocking.toString()"
+                        class="toggle-switch"
+                        :class="{ 'is-active': savedConfig.modules.ad_blocking }"
+                        @click="toggleModule('ad_blocking')">
+                        <span class="toggle-knob"></span>
+                        <span class="toggle-state" x-text="savedConfig.modules.ad_blocking ? 'ON' : 'OFF'"></span>
+                    </button>
+                </div>
             </div>
 
             <!-- 4. Blocked Domains Input (comma-separated) -->
@@ -646,6 +655,34 @@ function dashboardController() {
         async toggleModule(moduleName) {
             const newState = !this.savedConfig.modules[moduleName];
             await this.applyField('bridge', moduleName, newState);
+        },
+
+        async updateAdblockList() {
+            this.feedbackMessage = 'Updating DNS sinkhole filter list...';
+            this.feedbackType = 'is-success';
+            try {
+                const response = await fetch("{{ url_for('dashboard.update_adblock_list') }}", {
+                    method: 'POST'
+                });
+                const data = await response.json();
+
+                if (response.status === 401 && data.redirect) {
+                    window.location.href = data.redirect;
+                    return;
+                }
+
+                if (!response.ok) {
+                    this.feedbackType = 'is-error';
+                    this.feedbackMessage = data.message || 'Failed to update ad-blocking list.';
+                    return;
+                }
+
+                this.feedbackType = 'is-success';
+                this.feedbackMessage = data.message || 'Ad-blocking list updated.';
+            } catch (err) {
+                this.feedbackType = 'is-error';
+                this.feedbackMessage = 'Communication error with bridge backend.';
+            }
         },
 
         async handleVpnFileDrop(event) {

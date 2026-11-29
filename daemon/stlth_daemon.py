@@ -17,12 +17,14 @@ import stat
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.request
 
 SOCKET_DIR = '/run/stlth'
 SOCKET_PATH = os.path.join(SOCKET_DIR, 'daemon.sock')
 STATE_DIR = '/var/lib/stlth'
 FACTORY_MAC_STORE = os.path.join(STATE_DIR, 'factory_macs.json')
-ADBLOCK_LIST_PATH = os.path.join(STATE_DIR, 'adblock.hosts')
+ADBLOCK_LIST_PATH = os.path.join(STATE_DIR, 'adblock.conf')
 WG_ROUTING_TABLE = '51820'
 
 # Dedicated LAN subnet served on Output IF (workstation port)
@@ -33,6 +35,9 @@ DNSMASQ_CONF_PATH = os.path.join(SOCKET_DIR, 'dnsmasq.conf')
 DNSMASQ_PID_PATH = os.path.join(SOCKET_DIR, 'dnsmasq.pid')
 DNSMASQ_LEASE_PATH = os.path.join(SOCKET_DIR, 'dnsmasq.leases')
 
+# Upstream community hosts blocklist (StevenBlack Unified Hosts)
+ADBLOCK_SOURCE_URL = 'https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts'
+
 # Standard IEEE 802 MAC-48 colon-separated hexadecimal format
 MAC_REGEX = re.compile(r'^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$')
 # Strict Linux network interface name pattern (IFNAMSIZ limit is 15 chars)
@@ -40,23 +45,35 @@ IFACE_REGEX = re.compile(r'^[a-zA-Z0-9._-]{1,15}$')
 # RFC 1035 / RFC 1123 domain pattern
 DOMAIN_REGEX = re.compile(r'^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$')
 
-# Fallback advertising/telemetry domains used when offline adblock list is absent
+# Fallback advertising/telemetry domains used before the first online list sync
 DEFAULT_ADBLOCK_DOMAINS = (
     'doubleclick.net',
     'googlesyndication.com',
     'googleadservices.com',
     'google-analytics.com',
     'adservice.google.com',
+    'pagead2.googlesyndication.com',
     'ads.youtube.com',
     'connect.facebook.net',
     'pixel.facebook.com',
+    'an.facebook.com',
     'ads.tiktok.com',
     'analytics.tiktok.com',
     'adnxs.com',
     'criteo.com',
     'taboola.com',
     'outbrain.com',
-    'scorecardresearch.com'
+    'scorecardresearch.com',
+    'zedo.com',
+    'pubmatic.com',
+    'rubiconproject.com'
+)
+
+# Canary domains used by browsers/OS to disable automatic DNS-over-HTTPS bypass
+DOH_CANARY_DOMAINS = (
+    'use-application-dns.net',
+    'mask.icloud.com',
+    'mask-h2.icloud.com'
 )
 
 logging.basicConfig(
@@ -66,8 +83,23 @@ logging.basicConfig(
 logger = logging.getLogger('stlth-daemon')
 
 
+def get_adblock_stats() -> dict:
+    """Return metadata about the locally stored DNS sinkhole blocklist."""
+    if not os.path.exists(ADBLOCK_LIST_PATH):
+        return {'rules_count': 0, 'exists': False}
+    count = 0
+    try:
+        with open(ADBLOCK_LIST_PATH, 'r', encoding='utf-8') as f:
+            for line in f:
+                if line.startswith('address=/'):
+                    count += 1
+    except OSError:
+        return {'rules_count': 0, 'exists': False}
+    return {'rules_count': count, 'exists': True}
+
+
 def ensure_adblock_list() -> str:
-    """Ensure an ad-blocking hosts/domain file exists on disk for dnsmasq."""
+    """Ensure a valid dnsmasq blocklist file exists on disk."""
     os.makedirs(STATE_DIR, exist_ok=True)
     if not os.path.exists(ADBLOCK_LIST_PATH) or os.path.getsize(ADBLOCK_LIST_PATH) == 0:
         with open(ADBLOCK_LIST_PATH, 'w', encoding='utf-8') as af:
@@ -75,6 +107,67 @@ def ensure_adblock_list() -> str:
                 af.write(f'address=/{domain}/\n')
         os.chmod(ADBLOCK_LIST_PATH, 0o644)
     return ADBLOCK_LIST_PATH
+
+
+def update_adblock_blocklist() -> dict:
+    """
+    Download an external hosts-format ad blocklist, sanitize entries against DOMAIN_REGEX,
+    and compile them into native dnsmasq NXDOMAIN directives (address=/domain/).
+    """
+    os.makedirs(STATE_DIR, exist_ok=True)
+    req = urllib.request.Request(
+        ADBLOCK_SOURCE_URL,
+        headers={'User-Agent': 'STLTH-Bridge-DNS-Sinkhole/1.0'}
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15.0) as resp:
+            raw_lines = resp.read().decode('utf-8', errors='ignore').splitlines()
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        logger.warning('Failed to download upstream adblock list: %s', exc)
+        ensure_adblock_list()
+        return {
+            'status': 'error',
+            'message': f'Failed to fetch upstream blocklist: {exc}'
+        }
+
+    compiled_rules = set()
+    for raw_line in raw_lines:
+        line = raw_line.split('#', 1)[0].strip()
+        if not line:
+            continue
+        parts = line.split()
+        # Standard hosts line: "0.0.0.0 ad.example.com" or "127.0.0.1 ad.example.com"
+        if len(parts) >= 2 and parts[0] in ('0.0.0.0', '127.0.0.1'):
+            candidate = parts[1].strip().lower()
+            if candidate in ('localhost', 'localhost.localdomain', 'local', 'broadcasthost'):
+                continue
+            if DOMAIN_REGEX.match(candidate):
+                compiled_rules.add(f'address=/{candidate}/\n')
+
+    if len(compiled_rules) < 100:
+        return {
+            'status': 'error',
+            'message': 'Downloaded blocklist contained too few valid rules; keeping existing list.'
+        }
+
+    fd, temp_path = tempfile.mkstemp(dir=STATE_DIR, prefix='.adblock_', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as tf:
+            tf.writelines(sorted(compiled_rules))
+            tf.flush()
+            os.fsync(tf.fileno())
+        os.chmod(temp_path, 0o644)
+        os.replace(temp_path, ADBLOCK_LIST_PATH)
+    except Exception:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+        raise
+
+    logger.info('Updated DNS sinkhole blocklist with %d rules.', len(compiled_rules))
+    return {
+        'status': 'ok',
+        'rules_count': len(compiled_rules)
+    }
 
 
 def stop_bridge_dhcp_dns() -> None:
@@ -93,7 +186,7 @@ def stop_bridge_dhcp_dns() -> None:
 def start_bridge_dhcp_dns(output_if: str, upstream_iface: str, modules: dict) -> None:
     """
     Launch an isolated dnsmasq instance bound strictly to output_if for DHCP and DNS.
-    Applies custom blocked domains and optional ad-blocking list via NXDOMAIN rules.
+    Applies custom blocked domains and optional ad-blocking sinkhole via NXDOMAIN rules.
     """
     stop_bridge_dhcp_dns()
 
@@ -102,6 +195,7 @@ def start_bridge_dhcp_dns(output_if: str, upstream_iface: str, modules: dict) ->
 
     ad_blocking = bool(modules.get('ad_blocking', False))
     raw_domains = modules.get('blocked_domains', [])
+    has_custom_domains = isinstance(raw_domains, list) and len(raw_domains) > 0
 
     conf_lines = [
         'port=53',
@@ -111,7 +205,7 @@ def start_bridge_dhcp_dns(output_if: str, upstream_iface: str, modules: dict) ->
         'domain-needed',
         'bogus-priv',
         'no-resolv',
-        'cache-size=1000',
+        'cache-size=2048',
         f'server=1.1.1.1@{upstream_iface}',
         f'server=9.9.9.9@{upstream_iface}',
         f'dhcp-range={BRIDGE_DHCP_RANGE}',
@@ -121,15 +215,20 @@ def start_bridge_dhcp_dns(output_if: str, upstream_iface: str, modules: dict) ->
         f'pid-file={DNSMASQ_PID_PATH}'
     ]
 
-    # Block user-specified domains and all subdomains via NXDOMAIN (address=/domain/)
-    if isinstance(raw_domains, list):
+    # Disable browser DNS-over-HTTPS auto-upgrade when DNS filtering is active
+    if ad_blocking or has_custom_domains:
+        for canary in DOH_CANARY_DOMAINS:
+            conf_lines.append(f'address=/{canary}/')
+
+    # Block user-specified domains and all subdomains via NXDOMAIN
+    if has_custom_domains:
         for item in raw_domains:
             if isinstance(item, str):
                 clean_domain = item.strip().lower()
                 if DOMAIN_REGEX.match(clean_domain):
                     conf_lines.append(f'address=/{clean_domain}/')
 
-    # Include advertising domain blocklist when Ad Blocking toggle is active
+    # Include advertising domain sinkhole list when Ad Blocking toggle is active
     if ad_blocking:
         adblock_file = ensure_adblock_list()
         conf_lines.append(f'conf-file={adblock_file}')
@@ -146,6 +245,24 @@ def start_bridge_dhcp_dns(output_if: str, upstream_iface: str, modules: dict) ->
     )
 
 
+def apply_dns_sinkhole_redirect(output_if: str, enabled: bool) -> None:
+    """
+    Force all plain DNS traffic (UDP/TCP port 53) from output_if into the local
+    dnsmasq sinkhole so clients with hardcoded DNS servers cannot bypass filtering.
+    """
+    subprocess.run(['iptables', '-t', 'nat', '-F', 'PREROUTING'], check=False)
+    if enabled and output_if and IFACE_REGEX.match(output_if):
+        for proto in ('udp', 'tcp'):
+            subprocess.run(
+                [
+                    'iptables', '-t', 'nat', '-A', 'PREROUTING',
+                    '-i', output_if, '-p', proto, '--dport', '53',
+                    '-j', 'DNAT', '--to-destination', f'{BRIDGE_LAN_IP}:53'
+                ],
+                check=True
+            )
+
+
 def teardown_wireguard() -> None:
     """Remove the wg0 virtual interface if it currently exists."""
     subprocess.run(['ip', 'link', 'del', 'dev', 'wg0'], check=False, capture_output=True)
@@ -157,6 +274,7 @@ def flush_bridge_forwarding(output_if: str = '') -> None:
     subprocess.run(['sysctl', '-qw', 'net.ipv4.ip_forward=0'], check=False)
     subprocess.run(['sysctl', '-qw', 'net.ipv6.conf.all.forwarding=0'], check=False)
     subprocess.run(['iptables', '-F', 'FORWARD'], check=False)
+    subprocess.run(['iptables', '-t', 'nat', '-F', 'PREROUTING'], check=False)
     subprocess.run(['iptables', '-t', 'nat', '-F', 'POSTROUTING'], check=False)
     subprocess.run(['iptables', '-t', 'mangle', '-F', 'FORWARD'], check=False)
     subprocess.run(['ip6tables', '-F', 'FORWARD'], check=False)
@@ -189,7 +307,7 @@ def flush_bridge_forwarding(output_if: str = '') -> None:
 
 def apply_bridge_routing(config: dict) -> dict:
     """
-    Configure kernel packet forwarding, NAT, DHCP/DNS filtering, Kill Switch,
+    Configure kernel packet forwarding, NAT, DHCP/DNS sinkhole filtering, Kill Switch,
     and WireGuard tunnel (wg0) according to bridge_config.
     """
     mode = config.get('routing_mode', 'no_connection')
@@ -198,6 +316,7 @@ def apply_bridge_routing(config: dict) -> dict:
     vpn = config.get('vpn', {})
     modules = config.get('modules', {})
     kill_switch = bool(modules.get('kill_switch', False))
+    dns_filtering_active = bool(modules.get('ad_blocking', False)) or bool(modules.get('blocked_domains'))
 
     flush_bridge_forwarding(output_if)
     teardown_wireguard()
@@ -232,9 +351,9 @@ def apply_bridge_routing(config: dict) -> dict:
     if mode == 'passthrough':
         try:
             start_bridge_dhcp_dns(output_if, upstream_iface=input_if, modules=modules)
+            apply_dns_sinkhole_redirect(output_if, enabled=dns_filtering_active)
 
             if kill_switch:
-                # Kill Switch requires an active VPN tunnel; block all non-VPN workstation egress
                 subprocess.run(['sysctl', '-qw', 'net.ipv4.ip_forward=0'], check=True)
                 subprocess.run(['iptables', '-A', 'FORWARD', '-i', output_if, '-j', 'DROP'], check=True)
                 logger.info('Kill Switch active in PASSTHROUGH mode: blocking unencrypted egress from %s.', output_if)
@@ -317,15 +436,15 @@ def apply_bridge_routing(config: dict) -> dict:
             subprocess.run(['sysctl', '-qw', 'net.ipv4.conf.default.rp_filter=2'], check=False)
             subprocess.run(['sysctl', '-qw', 'net.ipv4.conf.wg0.rp_filter=2'], check=False)
 
-            # 3. Start DHCP/DNS on Output IF with upstream DNS bound to wg0 and domain filtering applied
+            # 3. Start DHCP/DNS sinkhole on Output IF with upstream DNS bound to wg0
             start_bridge_dhcp_dns(output_if, upstream_iface='wg0', modules=modules)
+            apply_dns_sinkhole_redirect(output_if, enabled=dns_filtering_active)
 
             # 4. Route all workstation (output_if) traffic into wg0 via dedicated routing table 51820
             subprocess.run(['ip', 'route', 'add', 'default', 'dev', 'wg0', 'table', WG_ROUTING_TABLE], check=True, capture_output=True, text=True)
             subprocess.run(['ip', 'rule', 'add', 'iif', output_if, 'table', WG_ROUTING_TABLE, 'priority', '100'], check=True, capture_output=True, text=True)
 
             if kill_switch:
-                # Prevent fallback to main routing table if wg0 is deleted or goes down
                 subprocess.run(
                     ['ip', 'route', 'add', 'blackhole', 'default', 'metric', '1000', 'table', WG_ROUTING_TABLE],
                     check=True,
@@ -353,7 +472,6 @@ def apply_bridge_routing(config: dict) -> dict:
             )
 
             if kill_switch:
-                # Explicitly drop any packet from workstation attempting to leave via physical WAN interface
                 subprocess.run(['iptables', '-A', 'FORWARD', '-i', output_if, '-o', input_if, '-j', 'DROP'], check=True)
                 subprocess.run(['iptables', '-A', 'FORWARD', '-i', output_if, '-j', 'DROP'], check=True)
 
@@ -365,7 +483,6 @@ def apply_bridge_routing(config: dict) -> dict:
             teardown_wireguard()
             flush_bridge_forwarding(output_if)
             if kill_switch and input_if and output_if:
-                # Keep workstation isolated if Kill Switch is active and tunnel setup failed
                 subprocess.run(['iptables', '-A', 'FORWARD', '-i', output_if, '-j', 'DROP'], check=False)
             return {
                 'status': 'error',
@@ -375,8 +492,8 @@ def apply_bridge_routing(config: dict) -> dict:
             if os.path.exists(key_path):
                 os.remove(key_path)
 
-        logger.info('WireGuard tunnel wg0 established to %s (kill_switch=%s).', endpoint, kill_switch)
-        return {'status': 'ok', 'mode': mode, 'endpoint': endpoint, 'kill_switch': kill_switch}
+        logger.info('WireGuard tunnel wg0 established to %s (kill_switch=%s, ad_blocking=%s).', endpoint, kill_switch, modules.get('ad_blocking'))
+        return {'status': 'ok', 'mode': mode, 'endpoint': endpoint}
 
     return {'status': 'error', 'message': f'Unsupported routing mode: {mode}'}
 
@@ -611,6 +728,10 @@ class DaemonRequestHandler(socketserver.StreamRequestHandler):
                     response = {'status': 'error', 'message': 'Configuration object required.'}
                 else:
                     response = apply_bridge_routing(cfg)
+            elif action == 'update_adblock_list':
+                response = update_adblock_blocklist()
+            elif action == 'get_adblock_stats':
+                response = {'status': 'ok', **get_adblock_stats()}
             else:
                 response = {'status': 'error', 'message': f'Unsupported daemon action: {action}'}
 
@@ -635,6 +756,8 @@ def main() -> None:
         sys.exit(1)
 
     os.makedirs(SOCKET_DIR, mode=0o750, exist_ok=True)
+    ensure_adblock_list()
+
     if os.path.exists(SOCKET_PATH):
         os.remove(SOCKET_PATH)
 
