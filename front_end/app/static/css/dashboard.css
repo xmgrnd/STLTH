@@ -1,418 +1,68 @@
 /* ==========================================================================
-   Dashboard Grid Layout: Full-Width Top Stats Bar & Tall Workspace Panels
+   VPN Server Drag-and-Drop JSON Importer & Two-Column Grid
    ========================================================================== */
 
-.dashboard-container.dashboard-grid {
-    width: 100%;
-    max-width: 84rem;
+.visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+.vpn-dropzone {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    gap: 0.25rem;
+    padding: 0.9rem 1rem;
+    border: 2px dashed var(--color-border-dark);
+    border-radius: 10px;
+    background-color: var(--color-l5);
+    cursor: pointer;
+    transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+}
+
+.vpn-dropzone:hover,
+.vpn-dropzone:focus-visible {
+    background-color: #d8f3dc;
+    outline: none;
+}
+
+.vpn-dropzone.is-dragging {
+    background-color: #95d5b2;
+    border-style: solid;
+    transform: scale(1.01);
+}
+
+.dropzone-title {
+    font-size: 0.9rem;
+    font-weight: 700;
+    color: var(--color-l1);
+}
+
+.dropzone-subtext {
+    font-size: 0.78rem;
+    color: var(--color-l2);
+}
+
+.context-two-col {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    grid-template-rows: auto minmax(33rem, 1fr);
-    gap: 1.5rem;
-    margin-bottom: 1.5rem;
-    box-sizing: border-box;
-}
-
-/* Full-width top rectangle for Network Stats */
-.dashboard-card.dashboard-top-card.placeholder-stats {
-    grid-column: 1 / -1;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    text-align: center;
-    min-height: 4.75rem;
-    padding: 0.85rem 1.5rem;
-    background-color: #d8f3dc;
-}
-
-.placeholder-label {
-    font-size: 1.2rem;
-    font-weight: 700;
-    color: var(--color-l1);
-    letter-spacing: 0.02em;
-}
-
-/* Tall bottom-row rectangles for Topology and Context Menu */
-.dashboard-card.dashboard-main-card {
-    min-height: 33rem;
-    padding: 2rem;
-    display: flex;
-    flex-direction: column;
-}
-
-/* ==========================================================================
-   Topology Container & T-Junction Node Grid
-   ========================================================================== */
-
-.topology-card {
-    justify-content: space-between;
-    position: relative;
-}
-
-.section-heading {
-    margin: 0 0 1rem 0;
-    font-size: 1.35rem;
-    font-weight: 700;
-    color: var(--color-l1);
-}
-
-/* 5-column x 3-row CSS Grid aligning the 4 SVG nodes and 3 connector lines */
-.topology-canvas {
-    flex: 1;
-    display: grid;
-    grid-template-columns: minmax(6rem, 1fr) 3.25rem minmax(6rem, 1fr) 3.25rem minmax(6rem, 1fr);
-    grid-template-rows: auto 3.5rem auto;
-    align-items: center;
-    justify-items: center;
-    width: 100%;
-    max-width: 34rem;
-    margin: auto;
-}
-
-.node-top {
-    grid-column: 3;
-    grid-row: 1;
-}
-
-.node-left {
-    grid-column: 1;
-    grid-row: 3;
-}
-
-.node-center {
-    grid-column: 3;
-    grid-row: 3;
-}
-
-.node-right {
-    grid-column: 5;
-    grid-row: 3;
-}
-
-/* Interactive SVG Node Tile */
-.topology-node {
-    width: 100%;
-    aspect-ratio: 1 / 1;
-    max-width: 7.5rem;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 0.35rem;
-    padding: 0.65rem;
-    background-color: var(--color-l5);
-    border: 3px solid var(--color-border-dark);
-    border-radius: 12px;
-    color: var(--color-l1);
-    cursor: pointer;
-    box-sizing: border-box;
-    transition: transform 0.12s ease, border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.topology-node:hover {
-    background-color: var(--color-white);
-    transform: translateY(-2px);
-}
-
-/* Yellow selection highlight applied on click */
-.topology-node.is-selected {
-    border-color: #facc15;
-    background-color: #fefce8;
-    box-shadow: 0 0 0 3px rgba(250, 204, 21, 0.45);
-}
-
-.node-svg {
-    width: 2.35rem;
-    height: 2.35rem;
-    flex-shrink: 0;
-    pointer-events: none;
-}
-
-.node-caption {
-    font-size: 0.8rem;
-    font-weight: 700;
-    text-align: center;
-    line-height: 1.15;
-    pointer-events: none;
-}
-
-.node-badge {
-    font-size: 0.7rem;
-    font-weight: 600;
-    color: var(--color-l2);
-    pointer-events: none;
-}
-
-/* Connector lines between topology nodes */
-.topology-link {
-    background-color: var(--color-border-dark);
-    border-radius: 3px;
-}
-
-.link-vertical {
-    grid-column: 3;
-    grid-row: 2;
-    width: 0.45rem;
-    height: 75%;
-}
-
-.link-horizontal {
-    width: 75%;
-    height: 0.45rem;
-}
-
-.link-left {
-    grid-column: 2;
-    grid-row: 3;
-}
-
-.link-right {
-    grid-column: 4;
-    grid-row: 3;
-}
-
-/* ==========================================================================
-   Context Menu Container with Top-Border "Options" Label & Form Controls
-   ========================================================================== */
-
-.context-menu-box {
-    position: relative;
-    justify-content: flex-start;
-    align-items: stretch;
-    background-color: var(--color-white);
-    border: 2px solid var(--color-border-dark);
-    border-radius: 15px;
-    box-shadow: var(--color-border-dark) 4px 4px 0 0;
-}
-
-/* Title badge sitting directly on the top border edge */
-.context-menu-title {
-    position: absolute;
-    top: 0;
-    left: 1.5rem;
-    transform: translateY(-50%);
-    background-color: var(--color-white);
-    padding: 0 0.65rem;
-    font-size: 1rem;
-    font-weight: 700;
-    color: var(--color-l1);
-    letter-spacing: 0.03em;
-}
-
-.context-placeholder {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    text-align: center;
-    gap: 0.75rem;
-    width: 100%;
-    padding: 1.5rem;
-    border: 2px dashed var(--color-gray);
-    border-radius: 10px;
-    background-color: var(--color-l5);
-    box-sizing: border-box;
-}
-
-.context-heading {
-    margin: 0;
-    font-size: 1.25rem;
-    font-weight: 700;
-    color: var(--color-l1);
-}
-
-.context-subtext {
-    margin: 0;
-    font-size: 0.9rem;
-    color: var(--color-l2);
-    max-width: 26rem;
-    line-height: 1.45;
-}
-
-.context-panel {
-    display: flex;
-    flex-direction: column;
-    gap: 1.25rem;
-    width: 100%;
-    flex: 1;
-}
-
-.context-panel-title {
-    margin: 0;
-    font-size: 1.2rem;
-    font-weight: 700;
-    color: var(--color-l1);
-    padding-bottom: 0.65rem;
-    border-bottom: 2px solid var(--color-l5);
-}
-
-.context-option-group {
-    display: flex;
-    flex-direction: column;
-    gap: 0.45rem;
+    gap: 0.85rem;
     width: 100%;
 }
 
-.context-label {
-    font-size: 0.92rem;
-    font-weight: 600;
-    color: var(--color-l1);
-}
-
-.saved-hint {
-    font-weight: 500;
+.mono-input {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     font-size: 0.85rem;
-    color: var(--color-l2);
-    margin-left: 0.35rem;
 }
-
-.context-control-row {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    gap: 0.6rem;
-    width: 100%;
-}
-
-.context-input,
-.context-select {
-    flex: 1;
-    width: 100%;
-    padding: 0.65rem 0.85rem;
-    font-size: 0.95rem;
-    border: 2px solid var(--color-gray);
-    border-radius: 8px;
-    background-color: var(--color-l5);
-    color: #010509;
-    box-sizing: border-box;
-    transition: border-color 0.15s ease, background-color 0.15s ease;
-}
-
-.context-select {
-    cursor: pointer;
-}
-
-.context-input:focus,
-.context-select:focus {
-    outline: none;
-    border-color: var(--color-border-dark);
-    background-color: var(--color-white);
-}
-
-/* Compact inline Apply & Restore buttons placed next to modified fields */
-.button-apply,
-.button-restore {
-    width: auto;
-    margin-top: 0;
-    padding: 0 1rem;
-    line-height: 2.35rem;
-    font-size: 0.88rem;
-    border-radius: 10px;
-    box-shadow: var(--color-border-dark) 3px 3px 0 0;
-    flex-shrink: 0;
-}
-
-/* ==========================================================================
-   Neobrutalist Toggle Switch Controls (Kill Switch & Ad Blocking)
-   ========================================================================== */
-
-.toggle-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 1rem;
-    padding: 0.75rem 1rem;
-    background-color: var(--color-l5);
-    border: 2px solid var(--color-border-dark);
-    border-radius: 10px;
-}
-
-.toggle-info {
-    display: flex;
-    flex-direction: column;
-    gap: 0.15rem;
-}
-
-.toggle-desc {
-    font-size: 0.8rem;
-    color: var(--color-l2);
-}
-
-.toggle-switch {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    justify-content: space-between;
-    width: 4.5rem;
-    height: 2rem;
-    padding: 0 0.45rem;
-    background-color: var(--color-white);
-    border: 2px solid var(--color-border-dark);
-    border-radius: 999px;
-    box-shadow: var(--color-border-dark) 2px 2px 0 0;
-    cursor: pointer;
-    flex-shrink: 0;
-    transition: background-color 0.15s ease;
-}
-
-.toggle-switch.is-active {
-    background-color: #95d5b2;
-}
-
-.toggle-knob {
-    width: 1.25rem;
-    height: 1.25rem;
-    border-radius: 50%;
-    background-color: var(--color-border-dark);
-    transition: transform 0.15s ease;
-}
-
-.toggle-switch.is-active .toggle-knob {
-    transform: translateX(2.15rem);
-}
-
-.toggle-state {
-    font-size: 0.72rem;
-    font-weight: 800;
-    color: var(--color-l1);
-    pointer-events: none;
-}
-
-.toggle-switch.is-active .toggle-state {
-    transform: translateX(-1.45rem);
-}
-
-.validation-hint {
-    font-size: 0.8rem;
-    font-weight: 600;
-    color: var(--color-error-text);
-}
-
-.context-feedback {
-    padding: 0.6rem 0.9rem;
-    border-radius: 8px;
-    font-size: 0.875rem;
-    font-weight: 600;
-    margin-bottom: 1rem;
-    text-align: center;
-}
-
-.context-feedback.is-success {
-    background-color: #d8f3dc;
-    border: 2px solid #2d6a4f;
-    color: #1b4332;
-}
-
-.context-feedback.is-error {
-    background-color: var(--color-error-bg);
-    border: 2px solid var(--color-error-border);
-    color: var(--color-error-text);
-}
-
-/* ==========================================================================
-   Responsive Breakdown for Narrow Viewports
-   ========================================================================== */
 
 @media (max-width: 900px) {
     .dashboard-container.dashboard-grid {
@@ -422,5 +72,9 @@
 
     .dashboard-card.dashboard-main-card {
         min-height: 24rem;
+    }
+
+    .context-two-col {
+        grid-template-columns: 1fr;
     }
 }

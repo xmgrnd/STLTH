@@ -4,10 +4,12 @@ STLTH Privileged System Daemon.
 Listens on a Unix Domain Socket and executes validated network configuration commands.
 """
 
+import base64
 import json
 import logging
 import os
 import re
+import shutil
 import signal
 import socketserver
 import stat
@@ -149,6 +151,86 @@ def apply_interface_mac(iface: str, new_mac: str) -> dict:
     return {'status': 'ok', 'interface': iface, 'mac': target_mac}
 
 
+def generate_wireguard_keypair() -> dict:
+    """Generate a Curve25519 WireGuard keypair using wg CLI or cryptography fallback."""
+    wg_bin = shutil.which('wg')
+    if wg_bin:
+        try:
+            priv_proc = subprocess.run([wg_bin, 'genkey'], check=True, capture_output=True, text=True)
+            private_key = priv_proc.stdout.strip()
+            pub_proc = subprocess.run(
+                [wg_bin, 'pubkey'],
+                input=private_key + '\n',
+                check=True,
+                capture_output=True,
+                text=True
+            )
+            public_key = pub_proc.stdout.strip()
+            return {'status': 'ok', 'private_key': private_key, 'public_key': public_key}
+        except subprocess.CalledProcessError as exc:
+            return {'status': 'error', 'message': f'WireGuard key generation failed: {exc.stderr.strip()}'}
+
+    # Fallback using X25519 when wireguard-tools is not yet installed in the dev VM
+    try:
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
+        priv_obj = X25519PrivateKey.generate()
+        priv_bytes = priv_obj.private_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PrivateFormat.Raw,
+            encryption_algorithm=serialization.NoEncryption()
+        )
+        pub_bytes = priv_obj.public_key().public_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PublicFormat.Raw
+        )
+        return {
+            'status': 'ok',
+            'private_key': base64.b64encode(priv_bytes).decode('ascii'),
+            'public_key': base64.b64encode(pub_bytes).decode('ascii')
+        }
+    except Exception as exc:
+        return {'status': 'error', 'message': f'Unable to generate WireGuard keys: {exc}'}
+
+
+def derive_wireguard_pubkey(private_key: str) -> dict:
+    """Derive a Curve25519 public key from a Base64-encoded WireGuard private key."""
+    try:
+        raw_priv = base64.b64decode(private_key.strip(), validate=True)
+        if len(raw_priv) != 32:
+            return {'status': 'error', 'message': 'Invalid WireGuard private key length.'}
+    except Exception:
+        return {'status': 'error', 'message': 'Invalid Base64 WireGuard private key.'}
+
+    wg_bin = shutil.which('wg')
+    if wg_bin:
+        try:
+            pub_proc = subprocess.run(
+                [wg_bin, 'pubkey'],
+                input=private_key.strip() + '\n',
+                check=True,
+                capture_output=True,
+                text=True
+            )
+            return {'status': 'ok', 'public_key': pub_proc.stdout.strip()}
+        except subprocess.CalledProcessError as exc:
+            return {'status': 'error', 'message': f'Failed to derive public key: {exc.stderr.strip()}'}
+
+    try:
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
+        priv_obj = X25519PrivateKey.from_private_bytes(raw_priv)
+        pub_bytes = priv_obj.public_key().public_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PublicFormat.Raw
+        )
+        return {'status': 'ok', 'public_key': base64.b64encode(pub_bytes).decode('ascii')}
+    except Exception as exc:
+        return {'status': 'error', 'message': f'Failed to derive public key: {exc}'}
+
+
 class DaemonRequestHandler(socketserver.StreamRequestHandler):
     """Handle newline-delimited JSON RPC requests arriving over the Unix Domain Socket."""
 
@@ -171,6 +253,14 @@ class DaemonRequestHandler(socketserver.StreamRequestHandler):
                     response = {'status': 'error', 'message': 'Parameters must be strings.'}
                 else:
                     response = apply_interface_mac(iface, mac)
+            elif action == 'generate_wg_keys':
+                response = generate_wireguard_keypair()
+            elif action == 'derive_wg_pubkey':
+                priv_key = params.get('private_key', '')
+                if not isinstance(priv_key, str):
+                    response = {'status': 'error', 'message': 'private_key must be a string.'}
+                else:
+                    response = derive_wireguard_pubkey(priv_key)
             else:
                 response = {'status': 'error', 'message': f'Unsupported daemon action: {action}'}
 

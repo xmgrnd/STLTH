@@ -1,4 +1,6 @@
+import base64
 import copy
+import ipaddress
 import json
 import os
 import re
@@ -38,6 +40,7 @@ DEFAULT_BRIDGE_CONFIG = {
         'server_port': '',
         'tunnel_ip': '',
         'private_key': '',
+        'client_pubkey': '',
         'allowed_ips': '0.0.0.0/0'
     },
     'modules': {
@@ -119,11 +122,93 @@ def load_or_create_bridge_config() -> dict:
         if key not in loaded:
             loaded[key] = copy.deepcopy(default_val)
             updated = True
+        elif isinstance(default_val, dict) and isinstance(loaded[key], dict):
+            for sub_key, sub_default in default_val.items():
+                if sub_key not in loaded[key]:
+                    loaded[key][sub_key] = copy.deepcopy(sub_default)
+                    updated = True
 
     if updated:
         write_json_atomic(config_path, loaded)
 
     return loaded
+
+
+def is_valid_wg_key(value: str) -> bool:
+    """Validate a 44-character Base64-encoded 32-byte Curve25519 WireGuard key."""
+    if not isinstance(value, str) or len(value) != 44:
+        return False
+    try:
+        decoded = base64.b64decode(value, validate=True)
+        return len(decoded) == 32
+    except Exception:
+        return False
+
+
+def is_valid_host_or_ip(value: str) -> bool:
+    """Validate an IPv4/IPv6 address or RFC 1123 hostname."""
+    try:
+        ipaddress.ip_address(value)
+        return True
+    except ValueError:
+        return bool(DOMAIN_REGEX.match(value))
+
+
+def is_valid_cidr_interface(value: str) -> bool:
+    """Validate an IPv4/IPv6 interface address with CIDR prefix (e.g. 10.0.0.254/30)."""
+    if '/' not in value:
+        return False
+    try:
+        iface = ipaddress.ip_interface(value)
+        return 1 <= iface.network.prefixlen <= iface.max_prefixlen
+    except ValueError:
+        return False
+
+
+def is_valid_allowed_ips(value: str) -> bool:
+    """Validate a comma-separated list of IPv4/IPv6 CIDR networks."""
+    parts = [item.strip() for item in value.split(',') if item.strip()]
+    if not parts:
+        return False
+    try:
+        for part in parts:
+            ipaddress.ip_network(part, strict=False)
+        return True
+    except ValueError:
+        return False
+
+
+def parse_server_info_json(raw_text: str) -> dict:
+    """
+    Parse wg0_server_info.json produced by vpn_autoconfig.sh.
+    Strips optional trailing commas for backward compatibility with older script output.
+    """
+    sanitized = re.sub(r',\s*([}\]])', r'\1', raw_text.strip())
+    data = json.loads(sanitized)
+    if not isinstance(data, dict):
+        raise ValueError('JSON root must be an object.')
+
+    server_pubkey = str(data.get('server_public_key', '')).strip()
+    server_address = str(data.get('server_address', '')).strip()
+    listen_port = str(data.get('listen_port', '')).strip()
+
+    if not server_pubkey or not server_address or not listen_port:
+        raise ValueError('Missing required keys: server_public_key, server_address, or listen_port.')
+
+    if not is_valid_wg_key(server_pubkey):
+        raise ValueError('Invalid WireGuard server_public_key in JSON file.')
+
+    if not is_valid_host_or_ip(server_address):
+        raise ValueError('Invalid server_address in JSON file.')
+
+    if not listen_port.isdigit() or not (1 <= int(listen_port) <= 65535):
+        raise ValueError('Invalid listen_port in JSON file (must be 1-65535).')
+
+    return {
+        'server_pubkey': server_pubkey,
+        'server_ip': server_address,
+        'server_port': listen_port
+    }
 
 
 @dashboard_bp.route('/')
@@ -260,13 +345,112 @@ def update_config():
         }
         if field not in allowed_vpn_fields:
             return jsonify({'status': 'error', 'message': 'Unknown VPN configuration field.'}), 400
+
+        if field == 'server_pubkey' and value != '' and not is_valid_wg_key(value):
+            return jsonify({'status': 'error', 'message': 'Invalid WireGuard public key (expected 44-char Base64).'}), 400
+
+        if field == 'server_ip' and value != '' and not is_valid_host_or_ip(value):
+            return jsonify({'status': 'error', 'message': 'Invalid server IPv4/IPv6 address or hostname.'}), 400
+
         if field == 'server_port' and value != '':
             if not value.isdigit() or not (1 <= int(value) <= 65535):
                 return jsonify({'status': 'error', 'message': 'Port must be between 1 and 65535.'}), 400
-        config['vpn'][field] = value
+
+        if field == 'tunnel_ip' and value != '' and not is_valid_cidr_interface(value):
+            return jsonify({'status': 'error', 'message': 'Invalid tunnel IPv4 CIDR (e.g. 10.0.0.254/30).'}), 400
+
+        if field == 'allowed_ips' and value != '':
+            if not is_valid_allowed_ips(value):
+                return jsonify({'status': 'error', 'message': 'Invalid AllowedIPs CIDR list (e.g. 0.0.0.0/0).'}), 400
+            value = ', '.join(item.strip() for item in value.split(',') if item.strip())
+
+        if field == 'private_key':
+            if value == '':
+                config['vpn']['private_key'] = ''
+                config['vpn']['client_pubkey'] = ''
+            else:
+                if not is_valid_wg_key(value):
+                    return jsonify({'status': 'error', 'message': 'Invalid WireGuard private key (expected 44-char Base64).'}), 400
+                try:
+                    daemon_resp = send_daemon_command('derive_wg_pubkey', {'private_key': value})
+                except OSError as exc:
+                    return jsonify({'status': 'error', 'message': f'System daemon unreachable: {exc}'}), 503
+                if daemon_resp.get('status') != 'ok':
+                    return jsonify({'status': 'error', 'message': daemon_resp.get('message', 'Invalid private key.')}), 400
+                config['vpn']['private_key'] = value
+                config['vpn']['client_pubkey'] = daemon_resp['public_key']
+        else:
+            config['vpn'][field] = value
 
     else:
         return jsonify({'status': 'error', 'message': 'Unsupported configuration section.'}), 400
 
     write_json_atomic(get_bridge_config_path(), config)
     return jsonify({'status': 'ok', 'config': config}), 200
+
+
+@dashboard_bp.route('/api/vpn/import', methods=['POST'])
+def import_vpn_server_info():
+    """Import server_public_key, server_address, and listen_port from wg0_server_info.json."""
+    if not session.get('is_authenticated'):
+        return jsonify({'status': 'unauthorized', 'redirect': url_for('auth.login')}), 401
+
+    raw_content = ''
+    if 'file' in request.files:
+        uploaded = request.files['file']
+        if uploaded.filename == '':
+            return jsonify({'status': 'error', 'message': 'No file selected.'}), 400
+        raw_bytes = uploaded.read(16384)
+        try:
+            raw_content = raw_bytes.decode('utf-8')
+        except UnicodeDecodeError:
+            return jsonify({'status': 'error', 'message': 'Uploaded file must be UTF-8 encoded JSON.'}), 400
+    else:
+        body = request.get_json(silent=True)
+        if isinstance(body, dict) and 'raw_json' in body and isinstance(body['raw_json'], str):
+            raw_content = body['raw_json']
+        elif isinstance(body, dict):
+            raw_content = json.dumps(body)
+        else:
+            return jsonify({'status': 'error', 'message': 'Expected wg0_server_info.json file or JSON payload.'}), 400
+
+    try:
+        parsed_vpn = parse_server_info_json(raw_content)
+    except (json.JSONDecodeError, ValueError) as exc:
+        return jsonify({'status': 'error', 'message': f'Invalid wg0_server_info.json: {exc}'}), 400
+
+    config = load_or_create_bridge_config()
+    config['vpn'].update(parsed_vpn)
+    write_json_atomic(get_bridge_config_path(), config)
+
+    return jsonify({
+        'status': 'ok',
+        'message': 'Imported VPS WireGuard configuration from JSON.',
+        'config': config
+    }), 200
+
+
+@dashboard_bp.route('/api/vpn/generate-keys', methods=['POST'])
+def generate_vpn_keys():
+    """Request a newly generated Curve25519 keypair from the privileged daemon."""
+    if not session.get('is_authenticated'):
+        return jsonify({'status': 'unauthorized', 'redirect': url_for('auth.login')}), 401
+
+    try:
+        daemon_resp = send_daemon_command('generate_wg_keys')
+    except OSError as exc:
+        return jsonify({'status': 'error', 'message': f'System daemon unreachable: {exc}'}), 503
+
+    if daemon_resp.get('status') != 'ok':
+        return jsonify({'status': 'error', 'message': daemon_resp.get('message', 'Key generation failed.')}), 500
+
+    config = load_or_create_bridge_config()
+    config['vpn']['private_key'] = daemon_resp['private_key']
+    config['vpn']['client_pubkey'] = daemon_resp['public_key']
+    write_json_atomic(get_bridge_config_path(), config)
+
+    return jsonify({
+        'status': 'ok',
+        'message': 'Generated new WireGuard client keypair.',
+        'config': config
+    }), 200

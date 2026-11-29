@@ -38,6 +38,7 @@
                     <line x1="6" y1="18" x2="6.01" y2="18"></line>
                 </svg>
                 <span class="node-caption">VPN Server</span>
+                <span class="node-badge" x-text="formatVpnBadge()"></span>
             </button>
 
             <!-- Vertical Connector Link between VPN Server and Bridge -->
@@ -233,59 +234,181 @@
         <div class="context-panel" x-show="selectedNode === 'vpn'" x-cloak>
             <h3 class="context-panel-title">VPN Server Tunnel Options</h3>
 
+            <!-- Drag-and-Drop / File Picker for wg0_server_info.json -->
+            <div
+                class="vpn-dropzone"
+                :class="{ 'is-dragging': isDraggingVpnFile }"
+                role="button"
+                tabindex="0"
+                aria-label="Drop wg0_server_info.json here or click to select file"
+                @click="$refs.vpnJsonInput.click()"
+                @keydown.enter.prevent="$refs.vpnJsonInput.click()"
+                @keydown.space.prevent="$refs.vpnJsonInput.click()"
+                @dragover.prevent="isDraggingVpnFile = true"
+                @dragleave.prevent="isDraggingVpnFile = false"
+                @drop.prevent="handleVpnFileDrop($event)">
+                <input
+                    type="file"
+                    x-ref="vpnJsonInput"
+                    accept=".json,application/json"
+                    class="visually-hidden"
+                    @change="handleVpnFileSelect($event)">
+                <span class="dropzone-title">Drop <code>wg0_server_info.json</code> here or click to browse</span>
+                <span class="dropzone-subtext">Auto-fills Server Public Key, Public IP, and Listen Port from VPS autoconfig output</span>
+            </div>
+
+            <!-- Server Public Key -->
             <div class="context-option-group">
-                <label for="vpn_server_ip" class="context-label">Server Public IP</label>
+                <label for="vpn_server_pubkey" class="context-label">Server Public Key</label>
                 <div class="context-control-row">
                     <input
                         type="text"
-                        id="vpn_server_ip"
-                        class="form-input context-input"
-                        :placeholder="savedConfig.vpn.server_ip || 'Not configured'"
-                        x-model="draft.vpn.server_ip">
+                        id="vpn_server_pubkey"
+                        class="form-input context-input mono-input"
+                        :placeholder="savedConfig.vpn.server_pubkey || 'Base64 Curve25519 public key'"
+                        x-model="draft.vpn.server_pubkey">
                     <button
                         type="button"
                         class="button button-apply"
-                        x-show="canApplyText('vpn', 'server_ip')"
-                        @click="applyField('vpn', 'server_ip', draft.vpn.server_ip)">
+                        x-show="canApplyWgKey('server_pubkey')"
+                        @click="applyField('vpn', 'server_pubkey', draft.vpn.server_pubkey)">
                         Apply
                     </button>
                 </div>
+                <span class="validation-hint" x-show="draft.vpn.server_pubkey.trim() !== '' && !isValidWgKey(draft.vpn.server_pubkey)">
+                    Expected 44-character Base64 WireGuard key.
+                </span>
             </div>
 
-            <div class="context-option-group">
-                <label for="vpn_server_port" class="context-label">WireGuard Port</label>
-                <div class="context-control-row">
-                    <input
-                        type="text"
-                        id="vpn_server_port"
-                        class="form-input context-input"
-                        :placeholder="savedConfig.vpn.server_port || 'Not configured'"
-                        x-model="draft.vpn.server_port">
-                    <button
-                        type="button"
-                        class="button button-apply"
-                        x-show="canApplyPort()"
-                        @click="applyField('vpn', 'server_port', draft.vpn.server_port)">
-                        Apply
-                    </button>
+            <!-- Two-Column Row: Server Public IP & WireGuard Port -->
+            <div class="context-two-col">
+                <div class="context-option-group">
+                    <label for="vpn_server_ip" class="context-label">Server Public IP</label>
+                    <div class="context-control-row">
+                        <input
+                            type="text"
+                            id="vpn_server_ip"
+                            class="form-input context-input"
+                            :placeholder="savedConfig.vpn.server_ip || 'e.g. 203.0.113.10'"
+                            x-model="draft.vpn.server_ip">
+                        <button
+                            type="button"
+                            class="button button-apply"
+                            x-show="canApplyText('vpn', 'server_ip')"
+                            @click="applyField('vpn', 'server_ip', draft.vpn.server_ip)">
+                            Apply
+                        </button>
+                    </div>
+                </div>
+
+                <div class="context-option-group">
+                    <label for="vpn_server_port" class="context-label">WireGuard Port</label>
+                    <div class="context-control-row">
+                        <input
+                            type="text"
+                            id="vpn_server_port"
+                            class="form-input context-input"
+                            :placeholder="savedConfig.vpn.server_port || '51820'"
+                            x-model="draft.vpn.server_port">
+                        <button
+                            type="button"
+                            class="button button-apply"
+                            x-show="canApplyPort()"
+                            @click="applyField('vpn', 'server_port', draft.vpn.server_port)">
+                            Apply
+                        </button>
+                    </div>
                 </div>
             </div>
 
+            <!-- Two-Column Row: Client Tunnel IP & AllowedIPs -->
+            <div class="context-two-col">
+                <div class="context-option-group">
+                    <label for="vpn_tunnel_ip" class="context-label">Bridge Tunnel IP (CIDR)</label>
+                    <div class="context-control-row">
+                        <input
+                            type="text"
+                            id="vpn_tunnel_ip"
+                            class="form-input context-input"
+                            :placeholder="savedConfig.vpn.tunnel_ip || 'e.g. 10.0.0.254/30'"
+                            x-model="draft.vpn.tunnel_ip">
+                        <button
+                            type="button"
+                            class="button button-apply"
+                            x-show="canApplyTunnelIp()"
+                            @click="applyField('vpn', 'tunnel_ip', draft.vpn.tunnel_ip)">
+                            Apply
+                        </button>
+                    </div>
+                </div>
+
+                <div class="context-option-group">
+                    <label for="vpn_allowed_ips" class="context-label">AllowedIPs</label>
+                    <div class="context-control-row">
+                        <input
+                            type="text"
+                            id="vpn_allowed_ips"
+                            class="form-input context-input"
+                            :placeholder="savedConfig.vpn.allowed_ips || '0.0.0.0/0'"
+                            x-model="draft.vpn.allowed_ips">
+                        <button
+                            type="button"
+                            class="button button-apply"
+                            x-show="canApplyText('vpn', 'allowed_ips')"
+                            @click="applyField('vpn', 'allowed_ips', draft.vpn.allowed_ips)">
+                            Apply
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Bridge Client Private Key + Generate Keypair -->
             <div class="context-option-group">
-                <label for="vpn_allowed_ips" class="context-label">AllowedIPs</label>
+                <label for="vpn_private_key" class="context-label">Bridge Private Key</label>
                 <div class="context-control-row">
                     <input
-                        type="text"
-                        id="vpn_allowed_ips"
-                        class="form-input context-input"
-                        :placeholder="savedConfig.vpn.allowed_ips || '0.0.0.0/0'"
-                        x-model="draft.vpn.allowed_ips">
+                        type="password"
+                        id="vpn_private_key"
+                        class="form-input context-input mono-input"
+                        :placeholder="savedConfig.vpn.private_key ? '•••••••••••••••••••••••••••••••••••••••••••• (configured)' : 'Paste Base64 private key or click Generate'"
+                        x-model="draft.vpn.private_key">
                     <button
                         type="button"
                         class="button button-apply"
-                        x-show="canApplyText('vpn', 'allowed_ips')"
-                        @click="applyField('vpn', 'allowed_ips', draft.vpn.allowed_ips)">
+                        x-show="canApplyWgKey('private_key')"
+                        @click="applyField('vpn', 'private_key', draft.vpn.private_key)">
                         Apply
+                    </button>
+                    <button
+                        type="button"
+                        class="button button-secondary button-restore"
+                        @click="generateVpnKeys()">
+                        Generate
+                    </button>
+                </div>
+                <span class="validation-hint" x-show="draft.vpn.private_key.trim() !== '' && !isValidWgKey(draft.vpn.private_key)">
+                    Expected 44-character Base64 WireGuard private key.
+                </span>
+            </div>
+
+            <!-- Derived Bridge Public Key (for VPS peer registration) -->
+            <div class="context-option-group" x-show="savedConfig.vpn.client_pubkey" x-cloak>
+                <label for="vpn_client_pubkey" class="context-label">
+                    Bridge Public Key
+                    <span class="saved-hint">(Add as peer on VPS)</span>
+                </label>
+                <div class="context-control-row">
+                    <input
+                        type="text"
+                        id="vpn_client_pubkey"
+                        class="form-input context-input mono-input"
+                        :value="savedConfig.vpn.client_pubkey"
+                        readonly>
+                    <button
+                        type="button"
+                        class="button button-secondary button-restore"
+                        @click="copyClientPubkey()">
+                        Copy
                     </button>
                 </div>
             </div>
@@ -393,6 +516,7 @@ function dashboardController() {
 
     return {
         selectedNode: null,
+        isDraggingVpnFile: false,
         feedbackMessage: '',
         feedbackType: '',
         allInterfaces: initialRaw.interfaces || [],
@@ -411,8 +535,11 @@ function dashboardController() {
                 mac_override: ''
             },
             vpn: {
+                server_pubkey: '',
                 server_ip: '',
                 server_port: '',
+                tunnel_ip: '',
+                private_key: '',
                 allowed_ips: ''
             }
         },
@@ -431,6 +558,15 @@ function dashboardController() {
             return labels[mode] || mode;
         },
 
+        formatVpnBadge() {
+            const ip = this.savedConfig.vpn.server_ip;
+            const port = this.savedConfig.vpn.server_port;
+            if (ip && port) {
+                return `${ip}:${port}`;
+            }
+            return ip || 'Unassigned';
+        },
+
         // Exclude interface currently chosen on the opposite bridge port
         availableInterfacesFor(targetRole) {
             const otherRole = targetRole === 'input' ? 'output_if' : 'input_if';
@@ -444,6 +580,10 @@ function dashboardController() {
 
         isValidMac(value) {
             return /^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/.test(value.trim());
+        },
+
+        isValidWgKey(value) {
+            return /^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$/.test(value.trim());
         },
 
         areDomainsValid(rawValue) {
@@ -475,10 +615,22 @@ function dashboardController() {
             return val !== '' && val.toLowerCase() !== oldVal.toLowerCase() && this.isValidMac(val);
         },
 
+        canApplyWgKey(field) {
+            const val = this.draft.vpn[field].trim();
+            const oldVal = (this.savedConfig.vpn[field] || '').trim();
+            return val !== '' && val !== oldVal && this.isValidWgKey(val);
+        },
+
         canApplyText(section, field) {
             const val = this.draft[section][field].trim();
             const oldVal = (this.savedConfig[section][field] || '').trim();
             return val !== '' && val !== oldVal;
+        },
+
+        canApplyTunnelIp() {
+            const val = this.draft.vpn.tunnel_ip.trim();
+            const oldVal = (this.savedConfig.vpn.tunnel_ip || '').trim();
+            return val !== '' && val !== oldVal && /^(\d{1,3}\.){3}\d{1,3}\/([1-9]|[12]\d|3[0-2])$/.test(val);
         },
 
         canApplyPort() {
@@ -494,6 +646,104 @@ function dashboardController() {
         async toggleModule(moduleName) {
             const newState = !this.savedConfig.modules[moduleName];
             await this.applyField('bridge', moduleName, newState);
+        },
+
+        async handleVpnFileDrop(event) {
+            this.isDraggingVpnFile = false;
+            const files = event.dataTransfer && event.dataTransfer.files;
+            if (!files || files.length === 0) {
+                return;
+            }
+            await this.uploadVpnJsonFile(files[0]);
+        },
+
+        async handleVpnFileSelect(event) {
+            const files = event.target && event.target.files;
+            if (!files || files.length === 0) {
+                return;
+            }
+            await this.uploadVpnJsonFile(files[0]);
+            event.target.value = '';
+        },
+
+        async uploadVpnJsonFile(file) {
+            this.feedbackMessage = '';
+            const formData = new FormData();
+            formData.append('file', file);
+
+            try {
+                const response = await fetch("{{ url_for('dashboard.import_vpn_server_info') }}", {
+                    method: 'POST',
+                    body: formData
+                });
+                const data = await response.json();
+
+                if (response.status === 401 && data.redirect) {
+                    window.location.href = data.redirect;
+                    return;
+                }
+
+                if (!response.ok) {
+                    this.feedbackType = 'is-error';
+                    this.feedbackMessage = data.message || 'Failed to import wg0_server_info.json.';
+                    return;
+                }
+
+                this.savedConfig = data.config;
+                this.draft.vpn.server_pubkey = '';
+                this.draft.vpn.server_ip = '';
+                this.draft.vpn.server_port = '';
+
+                this.feedbackType = 'is-success';
+                this.feedbackMessage = data.message || 'Imported VPS WireGuard parameters.';
+            } catch (err) {
+                this.feedbackType = 'is-error';
+                this.feedbackMessage = 'Communication error while importing JSON file.';
+            }
+        },
+
+        async generateVpnKeys() {
+            this.feedbackMessage = '';
+            try {
+                const response = await fetch("{{ url_for('dashboard.generate_vpn_keys') }}", {
+                    method: 'POST'
+                });
+                const data = await response.json();
+
+                if (response.status === 401 && data.redirect) {
+                    window.location.href = data.redirect;
+                    return;
+                }
+
+                if (!response.ok) {
+                    this.feedbackType = 'is-error';
+                    this.feedbackMessage = data.message || 'Failed to generate WireGuard keys.';
+                    return;
+                }
+
+                this.savedConfig = data.config;
+                this.draft.vpn.private_key = '';
+                this.feedbackType = 'is-success';
+                this.feedbackMessage = data.message || 'Generated WireGuard client keypair.';
+            } catch (err) {
+                this.feedbackType = 'is-error';
+                this.feedbackMessage = 'Communication error with bridge backend.';
+            }
+        },
+
+        async copyClientPubkey() {
+            const pubkey = this.savedConfig.vpn.client_pubkey;
+            if (!pubkey) {
+                return;
+            }
+            try {
+                await navigator.clipboard.writeText(pubkey);
+                this.feedbackType = 'is-success';
+                this.feedbackMessage = 'Copied Bridge Public Key to clipboard.';
+            } catch (err) {
+                this.feedbackType = 'is-error';
+                this.feedbackMessage = 'Clipboard access denied by browser.';
+            }
         },
 
         async applyField(section, field, rawValue) {
