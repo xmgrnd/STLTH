@@ -17,6 +17,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 
@@ -136,7 +137,6 @@ def update_adblock_blocklist() -> dict:
         if not line:
             continue
         parts = line.split()
-        # Standard hosts line: "0.0.0.0 ad.example.com" or "127.0.0.1 ad.example.com"
         if len(parts) >= 2 and parts[0] in ('0.0.0.0', '127.0.0.1'):
             candidate = parts[1].strip().lower()
             if candidate in ('localhost', 'localhost.localdomain', 'local', 'broadcasthost'):
@@ -215,12 +215,10 @@ def start_bridge_dhcp_dns(output_if: str, upstream_iface: str, modules: dict) ->
         f'pid-file={DNSMASQ_PID_PATH}'
     ]
 
-    # Disable browser DNS-over-HTTPS auto-upgrade when DNS filtering is active
     if ad_blocking or has_custom_domains:
         for canary in DOH_CANARY_DOMAINS:
             conf_lines.append(f'address=/{canary}/')
 
-    # Block user-specified domains and all subdomains via NXDOMAIN
     if has_custom_domains:
         for item in raw_domains:
             if isinstance(item, str):
@@ -228,7 +226,6 @@ def start_bridge_dhcp_dns(output_if: str, upstream_iface: str, modules: dict) ->
                 if DOMAIN_REGEX.match(clean_domain):
                     conf_lines.append(f'address=/{clean_domain}/')
 
-    # Include advertising domain sinkhole list when Ad Blocking toggle is active
     if ad_blocking:
         adblock_file = ensure_adblock_list()
         conf_lines.append(f'conf-file={adblock_file}')
@@ -498,6 +495,81 @@ def apply_bridge_routing(config: dict) -> dict:
     return {'status': 'error', 'message': f'Unsupported routing mode: {mode}'}
 
 
+def get_vpn_tunnel_stats(tunnel_ip_cidr: str = '') -> dict:
+    """
+    Collect real-time rx_bytes, tx_bytes, and ICMP packet loss percentage
+    for the active wg0 WireGuard tunnel interface.
+    """
+    wg_sysfs = '/sys/class/net/wg0'
+    if not os.path.isdir(wg_sysfs):
+        return {
+            'status': 'ok',
+            'tunnel_up': False,
+            'rx_bytes': 0,
+            'tx_bytes': 0,
+            'packet_loss': 100.0,
+            'timestamp': time.monotonic()
+        }
+
+    try:
+        rx_bytes = int(read_sysfs_attr('wg0', 'statistics/rx_bytes'))
+        tx_bytes = int(read_sysfs_attr('wg0', 'statistics/tx_bytes'))
+    except (OSError, ValueError):
+        rx_bytes = 0
+        tx_bytes = 0
+
+    # Derive peer tunnel IPv4 from bridge tunnel CIDR (e.g. 10.0.0.254/30 -> 10.0.0.253)
+    peer_tunnel_ip = ''
+    if tunnel_ip_cidr:
+        try:
+            iface_obj = ipaddress.ip_interface(tunnel_ip_cidr.strip())
+            if iface_obj.version == 4 and iface_obj.network.prefixlen <= 30:
+                for host in iface_obj.network.hosts():
+                    if host != iface_obj.ip:
+                        peer_tunnel_ip = str(host)
+                        break
+        except ValueError:
+            pass
+
+    packet_loss = 0.0
+    if peer_tunnel_ip:
+        try:
+            ping_proc = subprocess.run(
+                ['ping', '-n', '-q', '-c', '3', '-W', '1', '-i', '0.2', '-I', 'wg0', peer_tunnel_ip],
+                capture_output=True,
+                text=True,
+                timeout=3.0
+            )
+            match = re.search(r'(\d+(?:\.\d+)?)%\s+packet\s+loss', ping_proc.stdout)
+            if match:
+                packet_loss = float(match.group(1))
+            elif ping_proc.returncode != 0:
+                packet_loss = 100.0
+        except (subprocess.TimeoutExpired, OSError):
+            packet_loss = 100.0
+    else:
+        # Fallback to interface drop counters if peer tunnel IP cannot be derived
+        try:
+            rx_pkts = int(read_sysfs_attr('wg0', 'statistics/rx_packets'))
+            tx_pkts = int(read_sysfs_attr('wg0', 'statistics/tx_packets'))
+            rx_drop = int(read_sysfs_attr('wg0', 'statistics/rx_dropped'))
+            tx_drop = int(read_sysfs_attr('wg0', 'statistics/tx_dropped'))
+            total_pkts = rx_pkts + tx_pkts + rx_drop + tx_drop
+            if total_pkts > 0:
+                packet_loss = round(((rx_drop + tx_drop) / total_pkts) * 100.0, 2)
+        except (OSError, ValueError):
+            packet_loss = 0.0
+
+    return {
+        'status': 'ok',
+        'tunnel_up': True,
+        'rx_bytes': rx_bytes,
+        'tx_bytes': tx_bytes,
+        'packet_loss': packet_loss,
+        'timestamp': time.monotonic()
+    }
+
+
 def load_factory_macs() -> dict:
     """Load persisted factory MAC addresses from disk."""
     if not os.path.exists(FACTORY_MAC_STORE):
@@ -732,6 +804,12 @@ class DaemonRequestHandler(socketserver.StreamRequestHandler):
                 response = update_adblock_blocklist()
             elif action == 'get_adblock_stats':
                 response = {'status': 'ok', **get_adblock_stats()}
+            elif action == 'get_vpn_stats':
+                tunnel_ip = params.get('tunnel_ip', '')
+                if not isinstance(tunnel_ip, str):
+                    response = {'status': 'error', 'message': 'tunnel_ip must be a string.'}
+                else:
+                    response = get_vpn_tunnel_stats(tunnel_ip)
             else:
                 response = {'status': 'error', 'message': f'Unsupported daemon action: {action}'}
 

@@ -12,11 +12,43 @@
 {{ {'config': bridge_config, 'interfaces': available_interfaces} | tojson }}
 </script>
 
-<div class="dashboard-container dashboard-grid" x-data="dashboardController()">
+<div class="dashboard-container dashboard-grid" x-data="dashboardController()" x-init="initStatsPolling()">
 
-    <!-- Full-Width Top Bar: Real-Time Network Statistics Placeholder -->
-    <section class="dashboard-card dashboard-top-card placeholder-stats" aria-label="Network statistics placeholder">
-        <span class="placeholder-label">network stats</span>
+    <!-- Full-Width Top Bar: Real-Time VPN Tunnel Network Statistics -->
+    <section
+        class="dashboard-card dashboard-top-card stats-bar"
+        :class="{ 'is-inactive': savedConfig.routing_mode !== 'vpn_tunnel' }"
+        aria-label="Real-time network statistics">
+
+        <!-- Shown whenever Routing Mode is No Connection or Passthrough -->
+        <template x-if="savedConfig.routing_mode !== 'vpn_tunnel'">
+            <span class="stats-unavailable-msg">
+                Network statistics are available only in <strong>VPN Tunnel</strong> mode.
+            </span>
+        </template>
+
+        <!-- Shown in real time (polled every 2s) when VPN Tunnel mode is active -->
+        <template x-if="savedConfig.routing_mode === 'vpn_tunnel'">
+            <div class="stats-metrics-grid">
+                <div class="stat-metric-box">
+                    <span class="stat-metric-label">Download</span>
+                    <span class="stat-metric-value" x-text="stats.downloadMbps.toFixed(2) + ' Mbps'">0.00 Mbps</span>
+                </div>
+                <div class="stat-metric-box">
+                    <span class="stat-metric-label">Upload</span>
+                    <span class="stat-metric-value" x-text="stats.uploadMbps.toFixed(2) + ' Mbps'">0.00 Mbps</span>
+                </div>
+                <div class="stat-metric-box">
+                    <span class="stat-metric-label">Packet Loss</span>
+                    <span
+                        class="stat-metric-value"
+                        :class="{ 'is-loss-warn': stats.packetLoss > 0 }"
+                        x-text="stats.packetLoss.toFixed(1) + ' %'">
+                        0.0 %
+                    </span>
+                </div>
+            </div>
+        </template>
     </section>
 
     <!-- Bottom-Left Tall Container: Interactive Network Topology -->
@@ -530,6 +562,12 @@ function dashboardController() {
         feedbackType: '',
         allInterfaces: initialRaw.interfaces || [],
         savedConfig: initialRaw.config,
+        stats: {
+            downloadMbps: 0.0,
+            uploadMbps: 0.0,
+            packetLoss: 0.0
+        },
+        statsTimerId: null,
         draft: {
             bridge: {
                 routing_mode: initialRaw.config.routing_mode || 'no_connection',
@@ -550,6 +588,43 @@ function dashboardController() {
                 tunnel_ip: '',
                 private_key: '',
                 allowed_ips: ''
+            }
+        },
+
+        initStatsPolling() {
+            this.fetchNetworkStats();
+            if (this.statsTimerId) {
+                clearInterval(this.statsTimerId);
+            }
+            this.statsTimerId = setInterval(() => {
+                this.fetchNetworkStats();
+            }, 2000);
+        },
+
+        async fetchNetworkStats() {
+            if (this.savedConfig.routing_mode !== 'vpn_tunnel') {
+                this.stats.downloadMbps = 0.0;
+                this.stats.uploadMbps = 0.0;
+                this.stats.packetLoss = 0.0;
+                return;
+            }
+
+            try {
+                const response = await fetch("{{ url_for('dashboard.get_network_stats') }}");
+                const data = await response.json();
+
+                if (response.status === 401 && data.redirect) {
+                    window.location.href = data.redirect;
+                    return;
+                }
+
+                if (response.ok && data.available) {
+                    this.stats.downloadMbps = Number(data.download_mbps || 0);
+                    this.stats.uploadMbps = Number(data.upload_mbps || 0);
+                    this.stats.packetLoss = Number(data.packet_loss || 0);
+                }
+            } catch (err) {
+                // Keep previous sample until next 2s polling cycle
             }
         },
 
@@ -817,6 +892,7 @@ function dashboardController() {
                 if (section === 'bridge') {
                     if (field === 'routing_mode') {
                         this.draft.bridge.routing_mode = data.config.routing_mode;
+                        this.fetchNetworkStats();
                     } else if (field === 'blocked_domains') {
                         this.draft.bridge.blocked_domains = '';
                     }

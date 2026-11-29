@@ -502,3 +502,75 @@
         grid-template-columns: 1fr;
     }
 }
+
+/* ==========================================================================
+   Real-Time VPN Tunnel Network Statistics Bar
+   ========================================================================== */
+
+.dashboard-card.dashboard-top-card.stats-bar {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1.25rem;
+    min-height: 4.75rem;
+    padding: 0.85rem 1.75rem;
+    background-color: #d8f3dc;
+}
+
+.dashboard-card.dashboard-top-card.stats-bar.is-inactive {
+    justify-content: center;
+    background-color: var(--color-l5);
+}
+
+.stats-unavailable-msg {
+    font-size: 0.98rem;
+    font-weight: 700;
+    color: var(--color-l2);
+    text-align: center;
+}
+
+.stats-metrics-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1rem;
+    width: 100%;
+}
+
+.stat-metric-box {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.2rem;
+    padding: 0.5rem 0.85rem;
+    background-color: var(--color-white);
+    border: 2px solid var(--color-border-dark);
+    border-radius: 10px;
+    box-shadow: var(--color-border-dark) 2px 2px 0 0;
+}
+
+.stat-metric-label {
+    font-size: 0.78rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--color-l2);
+}
+
+.stat-metric-value {
+    font-size: 1.2rem;
+    font-weight: 800;
+    color: var(--color-l1);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.stat-metric-value.is-loss-warn {
+    color: var(--color-error-text);
+}
+
+@media (max-width: 700px) {
+    .stats-metrics-grid {
+        grid-template-columns: 1fr;
+    }
+}
