@@ -563,6 +563,7 @@ function dashboardController() {
             packetLoss: 0.0
         },
         statsTimerId: null,
+        isFetchingStats: false,
         draft: {
             bridge: {
                 routing_mode: initialRaw.config.routing_mode || 'no_connection',
@@ -587,23 +588,24 @@ function dashboardController() {
         },
 
         initStatsPolling() {
-            this.fetchNetworkStats();
-            if (this.statsTimerId) {
-                clearInterval(this.statsTimerId);
-            }
-            this.statsTimerId = setInterval(() => {
-                this.fetchNetworkStats();
-            }, 2000);
+            const pollLoop = async () => {
+                await this.fetchNetworkStats();
+                this.statsTimerId = setTimeout(pollLoop, 2000);
+            };
+            pollLoop();
         },
 
         async fetchNetworkStats() {
-            if (this.savedConfig.routing_mode !== 'vpn_tunnel') {
-                this.stats.downloadMbps = 0.0;
-                this.stats.uploadMbps = 0.0;
-                this.stats.packetLoss = 0.0;
+            if (this.savedConfig.routing_mode !== 'vpn_tunnel' || this.isFetchingStats) {
+                if (this.savedConfig.routing_mode !== 'vpn_tunnel') {
+                    this.stats.downloadMbps = 0.0;
+                    this.stats.uploadMbps = 0.0;
+                    this.stats.packetLoss = 0.0;
+                }
                 return;
             }
 
+            this.isFetchingStats = true;
             try {
                 const response = await fetch("{{ url_for('dashboard.get_network_stats') }}");
                 const data = await response.json();
@@ -619,7 +621,9 @@ function dashboardController() {
                     this.stats.packetLoss = Number(data.packet_loss || 0);
                 }
             } catch (err) {
-                // Keep previous sample until next 2s polling cycle
+                // Keep previous sample until next polling cycle
+            } finally {
+                this.isFetchingStats = false;
             }
         },
 

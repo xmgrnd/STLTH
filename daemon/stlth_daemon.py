@@ -25,7 +25,7 @@ SOCKET_DIR = '/run/stlth'
 SOCKET_PATH = os.path.join(SOCKET_DIR, 'daemon.sock')
 STATE_DIR = '/var/lib/stlth'
 FACTORY_MAC_STORE = os.path.join(STATE_DIR, 'factory_macs.json')
-ADBLOCK_LIST_PATH = os.path.join(STATE_DIR, 'adblock.conf')
+ADBLOCK_LIST_PATH = os.path.join(STATE_DIR, 'adblock.hosts')
 WG_ROUTING_TABLE = '51820'
 
 # Dedicated LAN subnet served on Output IF (workstation port)
@@ -85,14 +85,14 @@ logger = logging.getLogger('stlth-daemon')
 
 
 def get_adblock_stats() -> dict:
-    """Return metadata about the locally stored DNS sinkhole blocklist."""
+    """Return metadata about the locally stored DNS sinkhole hosts file."""
     if not os.path.exists(ADBLOCK_LIST_PATH):
         return {'rules_count': 0, 'exists': False}
     count = 0
     try:
         with open(ADBLOCK_LIST_PATH, 'r', encoding='utf-8') as f:
             for line in f:
-                if line.startswith('address=/'):
+                if line.startswith('0.0.0.0 '):
                     count += 1
     except OSError:
         return {'rules_count': 0, 'exists': False}
@@ -100,12 +100,12 @@ def get_adblock_stats() -> dict:
 
 
 def ensure_adblock_list() -> str:
-    """Ensure a valid dnsmasq blocklist file exists on disk."""
+    """Ensure a valid hosts-format blocklist file exists on disk for dnsmasq addn-hosts."""
     os.makedirs(STATE_DIR, exist_ok=True)
     if not os.path.exists(ADBLOCK_LIST_PATH) or os.path.getsize(ADBLOCK_LIST_PATH) == 0:
         with open(ADBLOCK_LIST_PATH, 'w', encoding='utf-8') as af:
             for domain in DEFAULT_ADBLOCK_DOMAINS:
-                af.write(f'address=/{domain}/\n')
+                af.write(f'0.0.0.0 {domain}\n')
         os.chmod(ADBLOCK_LIST_PATH, 0o644)
     return ADBLOCK_LIST_PATH
 
@@ -113,7 +113,7 @@ def ensure_adblock_list() -> str:
 def update_adblock_blocklist() -> dict:
     """
     Download an external hosts-format ad blocklist, sanitize entries against DOMAIN_REGEX,
-    and compile them into native dnsmasq NXDOMAIN directives (address=/domain/).
+    and save them in native hosts format (0.0.0.0 domain) for O(1) hash lookup in dnsmasq.
     """
     os.makedirs(STATE_DIR, exist_ok=True)
     req = urllib.request.Request(
@@ -142,7 +142,7 @@ def update_adblock_blocklist() -> dict:
             if candidate in ('localhost', 'localhost.localdomain', 'local', 'broadcasthost'):
                 continue
             if DOMAIN_REGEX.match(candidate):
-                compiled_rules.add(f'address=/{candidate}/\n')
+                compiled_rules.add(f'0.0.0.0 {candidate}\n')
 
     if len(compiled_rules) < 100:
         return {
@@ -163,7 +163,7 @@ def update_adblock_blocklist() -> dict:
             os.remove(temp_path)
         raise
 
-    logger.info('Updated DNS sinkhole blocklist with %d rules.', len(compiled_rules))
+    logger.info('Updated DNS sinkhole hosts list with %d rules.', len(compiled_rules))
     return {
         'status': 'ok',
         'rules_count': len(compiled_rules)
@@ -186,7 +186,7 @@ def stop_bridge_dhcp_dns() -> None:
 def start_bridge_dhcp_dns(output_if: str, upstream_iface: str, modules: dict) -> None:
     """
     Launch an isolated dnsmasq instance bound strictly to output_if for DHCP and DNS.
-    Applies custom blocked domains and optional ad-blocking sinkhole via NXDOMAIN rules.
+    Applies custom blocked domains via NXDOMAIN and ad-blocking hosts via O(1) addn-hosts.
     """
     stop_bridge_dhcp_dns()
 
@@ -228,7 +228,7 @@ def start_bridge_dhcp_dns(output_if: str, upstream_iface: str, modules: dict) ->
 
     if ad_blocking:
         adblock_file = ensure_adblock_list()
-        conf_lines.append(f'conf-file={adblock_file}')
+        conf_lines.append(f'addn-hosts={adblock_file}')
 
     with open(DNSMASQ_CONF_PATH, 'w', encoding='utf-8') as cf:
         cf.write('\n'.join(conf_lines) + '\n')
@@ -497,8 +497,8 @@ def apply_bridge_routing(config: dict) -> dict:
 
 def get_vpn_tunnel_stats(tunnel_ip_cidr: str = '') -> dict:
     """
-    Collect real-time rx_bytes, tx_bytes, and ICMP packet loss percentage
-    for the active wg0 WireGuard tunnel interface.
+    Collect real-time rx_bytes, tx_bytes, and packet loss percentage directly from
+    kernel sysfs counters and WireGuard handshake state without blocking on ICMP ping.
     """
     wg_sysfs = '/sys/class/net/wg0'
     if not os.path.isdir(wg_sysfs):
@@ -514,51 +514,39 @@ def get_vpn_tunnel_stats(tunnel_ip_cidr: str = '') -> dict:
     try:
         rx_bytes = int(read_sysfs_attr('wg0', 'statistics/rx_bytes'))
         tx_bytes = int(read_sysfs_attr('wg0', 'statistics/tx_bytes'))
+        rx_pkts = int(read_sysfs_attr('wg0', 'statistics/rx_packets'))
+        tx_pkts = int(read_sysfs_attr('wg0', 'statistics/tx_packets'))
+        rx_drop = int(read_sysfs_attr('wg0', 'statistics/rx_dropped'))
+        tx_drop = int(read_sysfs_attr('wg0', 'statistics/tx_dropped'))
+        rx_err = int(read_sysfs_attr('wg0', 'statistics/rx_errors'))
+        tx_err = int(read_sysfs_attr('wg0', 'statistics/tx_errors'))
     except (OSError, ValueError):
-        rx_bytes = 0
-        tx_bytes = 0
+        rx_bytes = tx_bytes = 0
+        rx_pkts = tx_pkts = rx_drop = tx_drop = rx_err = tx_err = 0
 
-    # Derive peer tunnel IPv4 from bridge tunnel CIDR (e.g. 10.0.0.254/30 -> 10.0.0.253)
-    peer_tunnel_ip = ''
-    if tunnel_ip_cidr:
-        try:
-            iface_obj = ipaddress.ip_interface(tunnel_ip_cidr.strip())
-            if iface_obj.version == 4 and iface_obj.network.prefixlen <= 30:
-                for host in iface_obj.network.hosts():
-                    if host != iface_obj.ip:
-                        peer_tunnel_ip = str(host)
-                        break
-        except ValueError:
-            pass
+    lost_pkts = rx_drop + tx_drop + rx_err + tx_err
+    total_pkts = rx_pkts + tx_pkts + lost_pkts
+    packet_loss = round((lost_pkts / total_pkts) * 100.0, 1) if total_pkts > 0 else 0.0
 
-    packet_loss = 0.0
-    if peer_tunnel_ip:
+    # Verify WireGuard handshake freshness (if handshake is older than 180s, link is stalled)
+    wg_bin = shutil.which('wg')
+    if wg_bin:
         try:
-            ping_proc = subprocess.run(
-                ['ping', '-n', '-q', '-c', '3', '-W', '1', '-i', '0.2', '-I', 'wg0', peer_tunnel_ip],
+            hs_proc = subprocess.run(
+                [wg_bin, 'show', 'wg0', 'latest-handshakes'],
                 capture_output=True,
                 text=True,
-                timeout=3.0
+                timeout=1.0
             )
-            match = re.search(r'(\d+(?:\.\d+)?)%\s+packet\s+loss', ping_proc.stdout)
-            if match:
-                packet_loss = float(match.group(1))
-            elif ping_proc.returncode != 0:
-                packet_loss = 100.0
-        except (subprocess.TimeoutExpired, OSError):
-            packet_loss = 100.0
-    else:
-        # Fallback to interface drop counters if peer tunnel IP cannot be derived
-        try:
-            rx_pkts = int(read_sysfs_attr('wg0', 'statistics/rx_packets'))
-            tx_pkts = int(read_sysfs_attr('wg0', 'statistics/tx_packets'))
-            rx_drop = int(read_sysfs_attr('wg0', 'statistics/rx_dropped'))
-            tx_drop = int(read_sysfs_attr('wg0', 'statistics/tx_dropped'))
-            total_pkts = rx_pkts + tx_pkts + rx_drop + tx_drop
-            if total_pkts > 0:
-                packet_loss = round(((rx_drop + tx_drop) / total_pkts) * 100.0, 2)
-        except (OSError, ValueError):
-            packet_loss = 0.0
+            lines = [ln.strip() for ln in hs_proc.stdout.splitlines() if ln.strip()]
+            if lines:
+                parts = lines[0].split()
+                if len(parts) == 2 and parts[1].isdigit():
+                    last_hs = int(parts[1])
+                    if last_hs == 0 or (int(time.time()) - last_hs) > 180:
+                        packet_loss = 100.0
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            pass
 
     return {
         'status': 'ok',
