@@ -22,6 +22,7 @@ SOCKET_DIR = '/run/stlth'
 SOCKET_PATH = os.path.join(SOCKET_DIR, 'daemon.sock')
 STATE_DIR = '/var/lib/stlth'
 FACTORY_MAC_STORE = os.path.join(STATE_DIR, 'factory_macs.json')
+ADBLOCK_LIST_PATH = os.path.join(STATE_DIR, 'adblock.hosts')
 WG_ROUTING_TABLE = '51820'
 
 # Dedicated LAN subnet served on Output IF (workstation port)
@@ -36,12 +37,44 @@ DNSMASQ_LEASE_PATH = os.path.join(SOCKET_DIR, 'dnsmasq.leases')
 MAC_REGEX = re.compile(r'^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$')
 # Strict Linux network interface name pattern (IFNAMSIZ limit is 15 chars)
 IFACE_REGEX = re.compile(r'^[a-zA-Z0-9._-]{1,15}$')
+# RFC 1035 / RFC 1123 domain pattern
+DOMAIN_REGEX = re.compile(r'^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$')
+
+# Fallback advertising/telemetry domains used when offline adblock list is absent
+DEFAULT_ADBLOCK_DOMAINS = (
+    'doubleclick.net',
+    'googlesyndication.com',
+    'googleadservices.com',
+    'google-analytics.com',
+    'adservice.google.com',
+    'ads.youtube.com',
+    'connect.facebook.net',
+    'pixel.facebook.com',
+    'ads.tiktok.com',
+    'analytics.tiktok.com',
+    'adnxs.com',
+    'criteo.com',
+    'taboola.com',
+    'outbrain.com',
+    'scorecardresearch.com'
+)
 
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s [%(levelname)s] stlth-daemon: %(message)s'
 )
 logger = logging.getLogger('stlth-daemon')
+
+
+def ensure_adblock_list() -> str:
+    """Ensure an ad-blocking hosts/domain file exists on disk for dnsmasq."""
+    os.makedirs(STATE_DIR, exist_ok=True)
+    if not os.path.exists(ADBLOCK_LIST_PATH) or os.path.getsize(ADBLOCK_LIST_PATH) == 0:
+        with open(ADBLOCK_LIST_PATH, 'w', encoding='utf-8') as af:
+            for domain in DEFAULT_ADBLOCK_DOMAINS:
+                af.write(f'address=/{domain}/\n')
+        os.chmod(ADBLOCK_LIST_PATH, 0o644)
+    return ADBLOCK_LIST_PATH
 
 
 def stop_bridge_dhcp_dns() -> None:
@@ -57,15 +90,18 @@ def stop_bridge_dhcp_dns() -> None:
             os.remove(DNSMASQ_PID_PATH)
 
 
-def start_bridge_dhcp_dns(output_if: str, upstream_iface: str) -> None:
+def start_bridge_dhcp_dns(output_if: str, upstream_iface: str, modules: dict) -> None:
     """
     Launch an isolated dnsmasq instance bound strictly to output_if for DHCP and DNS.
-    Binds upstream DNS queries to upstream_iface (wg0 or input_if) to prevent DNS leaks.
+    Applies custom blocked domains and optional ad-blocking list via NXDOMAIN rules.
     """
     stop_bridge_dhcp_dns()
 
     if not shutil.which('dnsmasq'):
         raise RuntimeError('dnsmasq is not installed. Run: sudo apt install -y dnsmasq')
+
+    ad_blocking = bool(modules.get('ad_blocking', False))
+    raw_domains = modules.get('blocked_domains', [])
 
     conf_lines = [
         'port=53',
@@ -75,6 +111,7 @@ def start_bridge_dhcp_dns(output_if: str, upstream_iface: str) -> None:
         'domain-needed',
         'bogus-priv',
         'no-resolv',
+        'cache-size=1000',
         f'server=1.1.1.1@{upstream_iface}',
         f'server=9.9.9.9@{upstream_iface}',
         f'dhcp-range={BRIDGE_DHCP_RANGE}',
@@ -83,6 +120,19 @@ def start_bridge_dhcp_dns(output_if: str, upstream_iface: str) -> None:
         f'dhcp-leasefile={DNSMASQ_LEASE_PATH}',
         f'pid-file={DNSMASQ_PID_PATH}'
     ]
+
+    # Block user-specified domains and all subdomains via NXDOMAIN (address=/domain/)
+    if isinstance(raw_domains, list):
+        for item in raw_domains:
+            if isinstance(item, str):
+                clean_domain = item.strip().lower()
+                if DOMAIN_REGEX.match(clean_domain):
+                    conf_lines.append(f'address=/{clean_domain}/')
+
+    # Include advertising domain blocklist when Ad Blocking toggle is active
+    if ad_blocking:
+        adblock_file = ensure_adblock_list()
+        conf_lines.append(f'conf-file={adblock_file}')
 
     with open(DNSMASQ_CONF_PATH, 'w', encoding='utf-8') as cf:
         cf.write('\n'.join(conf_lines) + '\n')
@@ -111,7 +161,6 @@ def flush_bridge_forwarding(output_if: str = '') -> None:
     subprocess.run(['iptables', '-t', 'mangle', '-F', 'FORWARD'], check=False)
     subprocess.run(['ip6tables', '-F', 'FORWARD'], check=False)
 
-    # Remove any policy-based routing rules targeting the WireGuard table
     while True:
         res = subprocess.run(
             ['ip', 'rule', 'del', 'table', WG_ROUTING_TABLE],
@@ -128,7 +177,6 @@ def flush_bridge_forwarding(output_if: str = '') -> None:
             capture_output=True
         )
 
-    # Strip the bridge LAN subnet from all interfaces to prevent stale duplicate routes
     for iface_info in get_system_interfaces():
         subprocess.run(
             ['ip', 'address', 'del', BRIDGE_LAN_CIDR, 'dev', iface_info['name']],
@@ -141,19 +189,20 @@ def flush_bridge_forwarding(output_if: str = '') -> None:
 
 def apply_bridge_routing(config: dict) -> dict:
     """
-    Configure kernel packet forwarding, NAT, DHCP/DNS on Output IF, and WireGuard tunnel (wg0)
-    according to the selected routing mode ('no_connection', 'passthrough', 'vpn_tunnel').
+    Configure kernel packet forwarding, NAT, DHCP/DNS filtering, Kill Switch,
+    and WireGuard tunnel (wg0) according to bridge_config.
     """
     mode = config.get('routing_mode', 'no_connection')
     input_if = config.get('input_if', {}).get('interface', '').strip()
     output_if = config.get('output_if', {}).get('interface', '').strip()
     vpn = config.get('vpn', {})
+    modules = config.get('modules', {})
+    kill_switch = bool(modules.get('kill_switch', False))
 
-    # Always reset previous forwarding rules, DHCP/DNS daemon, policy routing, and wg0 interface first
     flush_bridge_forwarding(output_if)
     teardown_wireguard()
 
-    # Block IPv6 transit forwarding unconditionally to prevent IPv6 leaks outside the IPv4 tunnel
+    # Block IPv6 transit forwarding unconditionally to prevent IPv6 leaks
     subprocess.run(['ip6tables', '-A', 'FORWARD', '-j', 'DROP'], check=False)
 
     if mode == 'no_connection':
@@ -173,7 +222,6 @@ def apply_bridge_routing(config: dict) -> dict:
         if not IFACE_REGEX.match(iface) or not os.path.isdir(os.path.join('/sys/class/net', iface)):
             return {'status': 'error', 'message': f'Interface {iface} does not exist.'}
 
-    # Bring up both physical interfaces and assign the LAN gateway IP to Output IF
     try:
         subprocess.run(['ip', 'link', 'set', 'dev', input_if, 'up'], check=True, capture_output=True, text=True)
         subprocess.run(['ip', 'link', 'set', 'dev', output_if, 'up'], check=True, capture_output=True, text=True)
@@ -183,7 +231,15 @@ def apply_bridge_routing(config: dict) -> dict:
 
     if mode == 'passthrough':
         try:
-            start_bridge_dhcp_dns(output_if, upstream_iface=input_if)
+            start_bridge_dhcp_dns(output_if, upstream_iface=input_if, modules=modules)
+
+            if kill_switch:
+                # Kill Switch requires an active VPN tunnel; block all non-VPN workstation egress
+                subprocess.run(['sysctl', '-qw', 'net.ipv4.ip_forward=0'], check=True)
+                subprocess.run(['iptables', '-A', 'FORWARD', '-i', output_if, '-j', 'DROP'], check=True)
+                logger.info('Kill Switch active in PASSTHROUGH mode: blocking unencrypted egress from %s.', output_if)
+                return {'status': 'ok', 'mode': mode, 'kill_switch_blocked': True}
+
             subprocess.run(['sysctl', '-qw', 'net.ipv4.ip_forward=1'], check=True)
             subprocess.run(
                 ['iptables', '-A', 'FORWARD', '-i', output_if, '-o', input_if, '-j', 'ACCEPT'],
@@ -232,7 +288,6 @@ def apply_bridge_routing(config: dict) -> dict:
         allowed_ips = vpn.get('allowed_ips', '0.0.0.0/0').strip() or '0.0.0.0/0'
         endpoint = f"{vpn['server_ip'].strip()}:{vpn['server_port'].strip()}"
 
-        # Write private key securely to a temporary 0600 file for wg(8)
         fd, key_path = tempfile.mkstemp(dir=SOCKET_DIR, prefix='.wg_priv_', suffix='.key')
         try:
             with os.fdopen(fd, 'w', encoding='utf-8') as kf:
@@ -262,14 +317,23 @@ def apply_bridge_routing(config: dict) -> dict:
             subprocess.run(['sysctl', '-qw', 'net.ipv4.conf.default.rp_filter=2'], check=False)
             subprocess.run(['sysctl', '-qw', 'net.ipv4.conf.wg0.rp_filter=2'], check=False)
 
-            # 3. Start DHCP/DNS on Output IF with upstream DNS bound to wg0
-            start_bridge_dhcp_dns(output_if, upstream_iface='wg0')
+            # 3. Start DHCP/DNS on Output IF with upstream DNS bound to wg0 and domain filtering applied
+            start_bridge_dhcp_dns(output_if, upstream_iface='wg0', modules=modules)
 
             # 4. Route all workstation (output_if) traffic into wg0 via dedicated routing table 51820
             subprocess.run(['ip', 'route', 'add', 'default', 'dev', 'wg0', 'table', WG_ROUTING_TABLE], check=True, capture_output=True, text=True)
             subprocess.run(['ip', 'rule', 'add', 'iif', output_if, 'table', WG_ROUTING_TABLE, 'priority', '100'], check=True, capture_output=True, text=True)
 
-            # 5. Enable IPv4 forwarding, clamp TCP MSS to wg0 PMTU, and masquerade behind wg0
+            if kill_switch:
+                # Prevent fallback to main routing table if wg0 is deleted or goes down
+                subprocess.run(
+                    ['ip', 'route', 'add', 'blackhole', 'default', 'metric', '1000', 'table', WG_ROUTING_TABLE],
+                    check=True,
+                    capture_output=True,
+                    text=True
+                )
+
+            # 5. Enable IPv4 forwarding, clamp TCP MSS to wg0 PMTU, and enforce firewall policy
             subprocess.run(['sysctl', '-qw', 'net.ipv4.ip_forward=1'], check=True)
             subprocess.run(
                 [
@@ -287,6 +351,12 @@ def apply_bridge_routing(config: dict) -> dict:
                 ],
                 check=True
             )
+
+            if kill_switch:
+                # Explicitly drop any packet from workstation attempting to leave via physical WAN interface
+                subprocess.run(['iptables', '-A', 'FORWARD', '-i', output_if, '-o', input_if, '-j', 'DROP'], check=True)
+                subprocess.run(['iptables', '-A', 'FORWARD', '-i', output_if, '-j', 'DROP'], check=True)
+
             subprocess.run(['iptables', '-t', 'nat', '-A', 'POSTROUTING', '-o', 'wg0', '-j', 'MASQUERADE'], check=True)
 
         except (subprocess.CalledProcessError, RuntimeError) as exc:
@@ -294,6 +364,9 @@ def apply_bridge_routing(config: dict) -> dict:
             logger.error('Failed to establish WireGuard tunnel: %s', err_detail)
             teardown_wireguard()
             flush_bridge_forwarding(output_if)
+            if kill_switch and input_if and output_if:
+                # Keep workstation isolated if Kill Switch is active and tunnel setup failed
+                subprocess.run(['iptables', '-A', 'FORWARD', '-i', output_if, '-j', 'DROP'], check=False)
             return {
                 'status': 'error',
                 'message': f'Failed to bring up WireGuard tunnel: {err_detail}'
@@ -302,8 +375,8 @@ def apply_bridge_routing(config: dict) -> dict:
             if os.path.exists(key_path):
                 os.remove(key_path)
 
-        logger.info('WireGuard tunnel wg0 established to %s (%s -> wg0).', endpoint, output_if)
-        return {'status': 'ok', 'mode': mode, 'endpoint': endpoint}
+        logger.info('WireGuard tunnel wg0 established to %s (kill_switch=%s).', endpoint, kill_switch)
+        return {'status': 'ok', 'mode': mode, 'endpoint': endpoint, 'kill_switch': kill_switch}
 
     return {'status': 'error', 'message': f'Unsupported routing mode: {mode}'}
 
@@ -391,7 +464,6 @@ def apply_interface_mac(iface: str, new_mac: str) -> dict:
     current_mac = read_sysfs_attr(iface, 'address').lower()
     save_factory_mac(iface, current_mac)
 
-    # Empty string triggers restoration of the original factory MAC address
     if new_mac == '':
         factory_store = load_factory_macs()
         target_mac = factory_store.get(iface, current_mac)
@@ -411,14 +483,12 @@ def apply_interface_mac(iface: str, new_mac: str) -> dict:
             'message': 'MAC address already matches target value.'
         }
 
-    # Bring interface down, modify link-layer address via iproute2, and bring interface back up
     try:
         subprocess.run(['ip', 'link', 'set', 'dev', iface, 'down'], check=True, capture_output=True, text=True)
         subprocess.run(['ip', 'link', 'set', 'dev', iface, 'address', target_mac], check=True, capture_output=True, text=True)
         subprocess.run(['ip', 'link', 'set', 'dev', iface, 'up'], check=True, capture_output=True, text=True)
     except subprocess.CalledProcessError as exc:
         logger.error('Failed to set MAC %s on %s: %s', target_mac, iface, exc.stderr.strip())
-        # Attempt to bring interface back up to avoid leaving link disabled
         subprocess.run(['ip', 'link', 'set', 'dev', iface, 'up'], check=False)
         return {'status': 'error', 'message': f'Kernel rejected MAC change: {exc.stderr.strip()}'}
 
@@ -445,7 +515,6 @@ def generate_wireguard_keypair() -> dict:
         except subprocess.CalledProcessError as exc:
             return {'status': 'error', 'message': f'WireGuard key generation failed: {exc.stderr.strip()}'}
 
-    # Fallback using X25519 when wireguard-tools is not yet installed in the dev VM
     try:
         from cryptography.hazmat.primitives import serialization
         from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
@@ -570,7 +639,6 @@ def main() -> None:
         os.remove(SOCKET_PATH)
 
     server = ThreadedUnixServer(SOCKET_PATH, DaemonRequestHandler)
-    # Allow root and members of the web application group to read/write the socket
     os.chmod(SOCKET_PATH, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IWGRP)
 
     def shutdown_handler(signum, frame):

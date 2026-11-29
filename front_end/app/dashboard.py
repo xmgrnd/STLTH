@@ -274,6 +274,31 @@ def update_config():
                 return jsonify({'status': 'error', 'message': 'Toggle value must be a boolean.'}), 400
             config['modules'][field] = value
 
+            ok, err_msg, status_code = apply_routing_via_daemon(config)
+            if not ok:
+                return jsonify({'status': 'error', 'message': err_msg}), status_code
+
+        elif field == 'blocked_domains':
+            if not isinstance(value, str):
+                return jsonify({'status': 'error', 'message': 'Blocked domains must be a comma-separated string.'}), 400
+
+            raw_items = [item.strip().lower() for item in value.split(',') if item.strip()]
+            validated_domains = []
+            for domain in raw_items:
+                if not DOMAIN_REGEX.match(domain):
+                    return jsonify({
+                        'status': 'error',
+                        'message': f'Invalid domain format: {domain}'
+                    }), 400
+                if domain not in validated_domains:
+                    validated_domains.append(domain)
+
+            config['modules']['blocked_domains'] = validated_domains
+
+            ok, err_msg, status_code = apply_routing_via_daemon(config)
+            if not ok:
+                return jsonify({'status': 'error', 'message': err_msg}), status_code
+
         elif field == 'blocked_domains':
             if not isinstance(value, str):
                 return jsonify({'status': 'error', 'message': 'Blocked domains must be a comma-separated string.'}), 400
