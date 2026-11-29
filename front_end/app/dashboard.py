@@ -72,6 +72,22 @@ def send_daemon_command(action: str, params: dict = None) -> dict:
     return json.loads(raw_response)
 
 
+def apply_routing_via_daemon(config: dict) -> tuple:
+    """
+    Instruct the privileged daemon to apply the current routing configuration.
+    Returns (success: bool, error_message: str, http_status: int).
+    """
+    try:
+        daemon_resp = send_daemon_command('apply_routing', {'config': config})
+    except OSError as exc:
+        return False, f'System daemon unreachable: {exc}', 503
+
+    if daemon_resp.get('status') != 'ok':
+        return False, daemon_resp.get('message', 'Daemon failed to apply routing configuration.'), 400
+
+    return True, '', 200
+
+
 def get_available_interfaces() -> list:
     """Fetch available network interfaces from the privileged daemon."""
     try:
@@ -249,6 +265,10 @@ def update_config():
                 return jsonify({'status': 'error', 'message': 'Invalid routing mode selected.'}), 400
             config['routing_mode'] = value.strip()
 
+            ok, err_msg, status_code = apply_routing_via_daemon(config)
+            if not ok:
+                return jsonify({'status': 'error', 'message': err_msg}), status_code
+
         elif field in ('kill_switch', 'ad_blocking'):
             if not isinstance(value, bool):
                 return jsonify({'status': 'error', 'message': 'Toggle value must be a boolean.'}), 400
@@ -291,6 +311,14 @@ def update_config():
                     'message': 'Interface is already assigned to the opposite bridge port.'
                 }), 400
             config[section]['interface'] = value
+
+            # If bridge routing is active, update kernel forwarding rules or revert to no_connection if unassigned
+            if config.get('routing_mode') != 'no_connection':
+                if value == '':
+                    config['routing_mode'] = 'no_connection'
+                ok, err_msg, status_code = apply_routing_via_daemon(config)
+                if not ok:
+                    return jsonify({'status': 'error', 'message': err_msg}), status_code
 
         elif field == 'mac_override':
             assigned_iface = config.get(section, {}).get('interface', '')
@@ -382,6 +410,12 @@ def update_config():
         else:
             config['vpn'][field] = value
 
+        # Re-apply live tunnel parameters if VPN Tunnel mode is currently active
+        if config.get('routing_mode') == 'vpn_tunnel':
+            ok, err_msg, status_code = apply_routing_via_daemon(config)
+            if not ok:
+                return jsonify({'status': 'error', 'message': err_msg}), status_code
+
     else:
         return jsonify({'status': 'error', 'message': 'Unsupported configuration section.'}), 400
 
@@ -421,6 +455,12 @@ def import_vpn_server_info():
 
     config = load_or_create_bridge_config()
     config['vpn'].update(parsed_vpn)
+
+    if config.get('routing_mode') == 'vpn_tunnel':
+        ok, err_msg, status_code = apply_routing_via_daemon(config)
+        if not ok:
+            return jsonify({'status': 'error', 'message': err_msg}), status_code
+
     write_json_atomic(get_bridge_config_path(), config)
 
     return jsonify({
@@ -447,6 +487,12 @@ def generate_vpn_keys():
     config = load_or_create_bridge_config()
     config['vpn']['private_key'] = daemon_resp['private_key']
     config['vpn']['client_pubkey'] = daemon_resp['public_key']
+
+    if config.get('routing_mode') == 'vpn_tunnel':
+        ok, err_msg, status_code = apply_routing_via_daemon(config)
+        if not ok:
+            return jsonify({'status': 'error', 'message': err_msg}), status_code
+
     write_json_atomic(get_bridge_config_path(), config)
 
     return jsonify({

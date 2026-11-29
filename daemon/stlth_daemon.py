@@ -15,6 +15,8 @@ import socketserver
 import stat
 import subprocess
 import sys
+import ipaddress
+import tempfile
 
 SOCKET_DIR = '/run/stlth'
 SOCKET_PATH = os.path.join(SOCKET_DIR, 'daemon.sock')
@@ -32,6 +34,142 @@ logging.basicConfig(
 )
 logger = logging.getLogger('stlth-daemon')
 
+def teardown_wireguard() -> None:
+    """Remove the wg0 virtual interface if it currently exists."""
+    subprocess.run(['ip', 'link', 'del', 'dev', 'wg0'], check=False, capture_output=True)
+
+
+def flush_bridge_forwarding() -> None:
+    """Reset IPv4 forwarding and clear bridge-specific FORWARD/NAT rules."""
+    subprocess.run(['sysctl', '-qw', 'net.ipv4.ip_forward=0'], check=False)
+    subprocess.run(['iptables', '-F', 'FORWARD'], check=False)
+    subprocess.run(['iptables', '-t', 'nat', '-F', 'POSTROUTING'], check=False)
+
+
+def apply_bridge_routing(config: dict) -> dict:
+    """
+    Configure kernel packet forwarding, NAT, and WireGuard tunnel (wg0)
+    according to the selected routing mode ('no_connection', 'passthrough', 'vpn_tunnel').
+    """
+    mode = config.get('routing_mode', 'no_connection')
+    input_if = config.get('input_if', {}).get('interface', '').strip()
+    output_if = config.get('output_if', {}).get('interface', '').strip()
+    vpn = config.get('vpn', {})
+
+    # Always reset previous forwarding rules and wg0 interface before applying new state
+    flush_bridge_forwarding()
+    teardown_wireguard()
+
+    if mode == 'no_connection':
+        logger.info('Bridge set to NO_CONNECTION mode; all forwarding disabled.')
+        return {'status': 'ok', 'mode': mode}
+
+    if not input_if or not output_if:
+        return {
+            'status': 'error',
+            'message': 'Both Input IF (WAN) and Output IF (Workstation) must be assigned.'
+        }
+
+    for iface in (input_if, output_if):
+        if not IFACE_REGEX.match(iface) or not os.path.isdir(os.path.join('/sys/class/net', iface)):
+            return {'status': 'error', 'message': f'Interface {iface} does not exist.'}
+
+    # Ensure both physical interfaces are administratively UP
+    subprocess.run(['ip', 'link', 'set', 'dev', input_if, 'up'], check=True, capture_output=True)
+    subprocess.run(['ip', 'link', 'set', 'dev', output_if, 'up'], check=True, capture_output=True)
+
+    if mode == 'passthrough':
+        subprocess.run(['sysctl', '-qw', 'net.ipv4.ip_forward=1'], check=True)
+        subprocess.run(
+            ['iptables', '-A', 'FORWARD', '-i', output_if, '-o', input_if, '-j', 'ACCEPT'],
+            check=True
+        )
+        subprocess.run(
+            ['iptables', '-A', 'FORWARD', '-i', input_if, '-o', output_if,
+             '-m', 'conntrack', '--ctstate', 'RELATED,ESTABLISHED', '-j', 'ACCEPT'],
+            check=True
+        )
+        subprocess.run(
+            ['iptables', '-t', 'nat', '-A', 'POSTROUTING', '-o', input_if, '-j', 'MASQUERADE'],
+            check=True
+        )
+        logger.info('Bridge active in PASSTHROUGH mode (%s -> %s).', output_if, input_if)
+        return {'status': 'ok', 'mode': mode}
+
+    if mode == 'vpn_tunnel':
+        required_keys = ('server_pubkey', 'server_ip', 'server_port', 'tunnel_ip', 'private_key')
+        if any(not str(vpn.get(k, '')).strip() for k in required_keys):
+            return {
+                'status': 'error',
+                'message': 'Incomplete WireGuard configuration. Fill all VPN Server fields first.'
+            }
+
+        try:
+            ipaddress.ip_interface(vpn['tunnel_ip'])
+        except ValueError:
+            return {'status': 'error', 'message': 'Invalid Bridge Tunnel IP CIDR.'}
+
+        allowed_ips = vpn.get('allowed_ips', '0.0.0.0/0').strip() or '0.0.0.0/0'
+        endpoint = f"{vpn['server_ip'].strip()}:{vpn['server_port'].strip()}"
+
+        # Write private key securely to a temporary 0600 file for wg(8)
+        fd, key_path = tempfile.mkstemp(dir='/run/stlth', prefix='.wg_priv_', suffix='.key')
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as kf:
+                kf.write(vpn['private_key'].strip() + '\n')
+            os.chmod(key_path, 0o600)
+
+            # 1. Create and configure the kernel WireGuard interface
+            subprocess.run(['ip', 'link', 'add', 'dev', 'wg0', 'type', 'wireguard'], check=True, capture_output=True, text=True)
+            subprocess.run(['ip', 'address', 'add', 'dev', 'wg0', vpn['tunnel_ip'].strip()], check=True, capture_output=True, text=True)
+            subprocess.run(
+                [
+                    'wg', 'set', 'wg0',
+                    'private-key', key_path,
+                    'peer', vpn['server_pubkey'].strip(),
+                    'endpoint', endpoint,
+                    'allowed-ips', allowed_ips,
+                    'persistent-keepalive', '25'
+                ],
+                check=True,
+                capture_output=True,
+                text=True
+            )
+            subprocess.run(['ip', 'link', 'set', 'mtu', '1420', 'up', 'dev', 'wg0'], check=True, capture_output=True, text=True)
+
+            # 2. Route all workstation (output_if) traffic into wg0 via a dedicated policy routing table (table 51820)
+            # This keeps management/encrypted UDP traffic on input_if unaffected by 0.0.0.0/0 tunnel routing
+            subprocess.run(['ip', 'rule', 'del', 'iif', output_if, 'table', '51820'], check=False, capture_output=True)
+            subprocess.run(['ip', 'route', 'flush', 'table', '51820'], check=False, capture_output=True)
+            subprocess.run(['ip', 'route', 'add', 'default', 'dev', 'wg0', 'table', '51820'], check=True, capture_output=True, text=True)
+            subprocess.run(['ip', 'rule', 'add', 'iif', output_if, 'table', '51820', 'priority', '100'], check=True, capture_output=True, text=True)
+
+            # 3. Enable IPv4 forwarding and masquerade workstation traffic behind the wg0 tunnel IP
+            subprocess.run(['sysctl', '-qw', 'net.ipv4.ip_forward=1'], check=True)
+            subprocess.run(['iptables', '-A', 'FORWARD', '-i', output_if, '-o', 'wg0', '-j', 'ACCEPT'], check=True)
+            subprocess.run(
+                ['iptables', '-A', 'FORWARD', '-i', 'wg0', '-o', output_if,
+                 '-m', 'conntrack', '--ctstate', 'RELATED,ESTABLISHED', '-j', 'ACCEPT'],
+                check=True
+            )
+            subprocess.run(['iptables', '-t', 'nat', '-A', 'POSTROUTING', '-o', 'wg0', '-j', 'MASQUERADE'], check=True)
+
+        except subprocess.CalledProcessError as exc:
+            logger.error('Failed to establish WireGuard tunnel: %s', exc.stderr.strip() if exc.stderr else exc)
+            teardown_wireguard()
+            flush_bridge_forwarding()
+            return {
+                'status': 'error',
+                'message': f'Failed to bring up WireGuard tunnel: {exc.stderr.strip() if exc.stderr else exc}'
+            }
+        finally:
+            if os.path.exists(key_path):
+                os.remove(key_path)
+
+        logger.info('WireGuard tunnel wg0 established to %s (%s -> wg0).', endpoint, output_if)
+        return {'status': 'ok', 'mode': mode, 'endpoint': endpoint}
+
+    return {'status': 'error', 'message': f'Unsupported routing mode: {mode}'}
 
 def load_factory_macs() -> dict:
     """Load persisted factory MAC addresses from disk."""
