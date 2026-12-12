@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 """
 STLTH Privileged System Daemon.
-Listens on a Unix Domain Socket and executes validated network configuration commands.
+
+Exposes a newline-delimited JSON-RPC interface over a Unix Domain Socket
+(/run/stlth/daemon.sock) to perform privileged Linux networking operations:
+- Network interface enumeration and IEEE 802 MAC address spoofing
+- WireGuard tunnel (wg0) lifecycle, keypair generation, and sysfs telemetry
+- Policy-based routing (table 51820), NAT masquerading, and Kill Switch enforcement
+- Isolated DHCP and DNS sinkhole management via dnsmasq
 """
 
 import base64
@@ -21,34 +27,42 @@ import time
 import urllib.error
 import urllib.request
 
+# ==============================================================================
+# 1. Constants & Runtime Configuration
+# ==============================================================================
+
 SOCKET_DIR = '/run/stlth'
 SOCKET_PATH = os.path.join(SOCKET_DIR, 'daemon.sock')
 STATE_DIR = '/var/lib/stlth'
+
 FACTORY_MAC_STORE = os.path.join(STATE_DIR, 'factory_macs.json')
 ADBLOCK_LIST_PATH = os.path.join(STATE_DIR, 'adblock.hosts')
-BRIDGE_CONFIG_PATH = '/home/xmgrnd/repos/STLTH/front_end/instance/bridge_config.json'
+BRIDGE_CONFIG_PATH = os.environ.get(
+    'STLTH_BRIDGE_CONFIG',
+    '/home/xmgrnd/repos/STLTH/front_end/instance/bridge_config.json'
+)
+
+# Dedicated Linux policy routing table for workstation egress via WireGuard
 WG_ROUTING_TABLE = '51820'
 
-# Dedicated LAN subnet and local hostname served on Output IF (workstation port)
+# Management & workstation LAN subnet served on Output IF
 BRIDGE_LAN_IP = '192.168.50.1'
 BRIDGE_LAN_CIDR = '192.168.50.1/24'
 BRIDGE_LOCAL_HOSTNAME = 'stlth.local'
 BRIDGE_DHCP_RANGE = '192.168.50.10,192.168.50.100,255.255.255.0,12h'
+
 DNSMASQ_CONF_PATH = os.path.join(SOCKET_DIR, 'dnsmasq.conf')
 DNSMASQ_PID_PATH = os.path.join(SOCKET_DIR, 'dnsmasq.pid')
 DNSMASQ_LEASE_PATH = os.path.join(SOCKET_DIR, 'dnsmasq.leases')
 
-# Upstream community hosts blocklist (StevenBlack Unified Hosts)
 ADBLOCK_SOURCE_URL = 'https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts'
 
-# Standard IEEE 802 MAC-48 colon-separated hexadecimal format
+# Strict input validation patterns
 MAC_REGEX = re.compile(r'^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$')
-# Strict Linux network interface name pattern (IFNAMSIZ limit is 15 chars)
 IFACE_REGEX = re.compile(r'^[a-zA-Z0-9._-]{1,15}$')
-# RFC 1035 / RFC 1123 domain pattern
 DOMAIN_REGEX = re.compile(r'^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$')
 
-# Fallback advertising/telemetry domains used before the first online list sync
+# Seed blocklist used when offline before the first upstream blocklist update
 DEFAULT_ADBLOCK_DOMAINS = (
     'doubleclick.net',
     'googlesyndication.com',
@@ -72,7 +86,7 @@ DEFAULT_ADBLOCK_DOMAINS = (
     'rubiconproject.com'
 )
 
-# Canary domains used by browsers/OS to disable automatic DNS-over-HTTPS bypass
+# Canary domains signaling browsers/OS to disable automatic DNS-over-HTTPS bypass
 DOH_CANARY_DOMAINS = (
     'use-application-dns.net',
     'mask.icloud.com',
@@ -86,542 +100,59 @@ logging.basicConfig(
 logger = logging.getLogger('stlth-daemon')
 
 
-def get_adblock_stats() -> dict:
-    """Return metadata about the locally stored DNS sinkhole hosts file."""
-    if not os.path.exists(ADBLOCK_LIST_PATH):
-        return {'rules_count': 0, 'exists': False}
-    count = 0
-    try:
-        with open(ADBLOCK_LIST_PATH, 'r', encoding='utf-8') as f:
-            for line in f:
-                if line.startswith('0.0.0.0 '):
-                    count += 1
-    except OSError:
-        return {'rules_count': 0, 'exists': False}
-    return {'rules_count': count, 'exists': True}
+# ==============================================================================
+# 2. Low-Level System & Sysfs Helpers
+# ==============================================================================
 
-
-def ensure_adblock_list() -> str:
-    """Ensure a valid hosts-format blocklist file exists on disk for dnsmasq addn-hosts."""
-    os.makedirs(STATE_DIR, exist_ok=True)
-    if not os.path.exists(ADBLOCK_LIST_PATH) or os.path.getsize(ADBLOCK_LIST_PATH) == 0:
-        with open(ADBLOCK_LIST_PATH, 'w', encoding='utf-8') as af:
-            for domain in DEFAULT_ADBLOCK_DOMAINS:
-                af.write(f'0.0.0.0 {domain}\n')
-        os.chmod(ADBLOCK_LIST_PATH, 0o644)
-    return ADBLOCK_LIST_PATH
-
-
-def update_adblock_blocklist() -> dict:
-    """
-    Download an external hosts-format ad blocklist, sanitize entries against DOMAIN_REGEX,
-    and save them in native hosts format (0.0.0.0 domain) for O(1) hash lookup in dnsmasq.
-    """
-    os.makedirs(STATE_DIR, exist_ok=True)
-    req = urllib.request.Request(
-        ADBLOCK_SOURCE_URL,
-        headers={'User-Agent': 'STLTH-Bridge-DNS-Sinkhole/1.0'}
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=15.0) as resp:
-            raw_lines = resp.read().decode('utf-8', errors='ignore').splitlines()
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        logger.warning('Failed to download upstream adblock list: %s', exc)
-        ensure_adblock_list()
-        return {
-            'status': 'error',
-            'message': f'Failed to fetch upstream blocklist: {exc}'
-        }
-
-    compiled_rules = set()
-    for raw_line in raw_lines:
-        line = raw_line.split('#', 1)[0].strip()
-        if not line:
-            continue
-        parts = line.split()
-        if len(parts) >= 2 and parts[0] in ('0.0.0.0', '127.0.0.1'):
-            candidate = parts[1].strip().lower()
-            if candidate in ('localhost', 'localhost.localdomain', 'local', 'broadcasthost'):
-                continue
-            if DOMAIN_REGEX.match(candidate):
-                compiled_rules.add(f'0.0.0.0 {candidate}\n')
-
-    if len(compiled_rules) < 100:
-        return {
-            'status': 'error',
-            'message': 'Downloaded blocklist contained too few valid rules; keeping existing list.'
-        }
-
-    fd, temp_path = tempfile.mkstemp(dir=STATE_DIR, prefix='.adblock_', suffix='.tmp')
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as tf:
-            tf.writelines(sorted(compiled_rules))
-            tf.flush()
-            os.fsync(tf.fileno())
-        os.chmod(temp_path, 0o644)
-        os.replace(temp_path, ADBLOCK_LIST_PATH)
-    except Exception:
-        if os.path.exists(temp_path):
-            os.remove(temp_path)
-        raise
-
-    logger.info('Updated DNS sinkhole hosts list with %d rules.', len(compiled_rules))
-    return {
-        'status': 'ok',
-        'rules_count': len(compiled_rules)
-    }
-
-
-def stop_bridge_dhcp_dns() -> None:
-    """Terminate the bridge-managed dnsmasq instance if running."""
-    if os.path.exists(DNSMASQ_PID_PATH):
-        try:
-            with open(DNSMASQ_PID_PATH, 'r', encoding='utf-8') as pf:
-                pid = int(pf.read().strip())
-            os.kill(pid, signal.SIGTERM)
-        except (OSError, ValueError):
-            pass
-        if os.path.exists(DNSMASQ_PID_PATH):
-            os.remove(DNSMASQ_PID_PATH)
-
-
-def start_bridge_dhcp_dns(
-    output_if: str,
-    upstream_iface: str = '',
-    modules: dict = None,
-    allow_upstream_dns: bool = True
-) -> None:
-    """
-    Launch an isolated dnsmasq instance bound strictly to output_if for DHCP and local DNS.
-    When allow_upstream_dns is False (e.g. no_connection mode), DHCP and stlth.local resolution
-    remain active for management UI access while all external DNS forwarding is disabled.
-    """
-    stop_bridge_dhcp_dns()
-
-    if not shutil.which('dnsmasq'):
-        raise RuntimeError('dnsmasq is not installed. Run: sudo apt install -y dnsmasq')
-
-    modules = modules or {}
-    ad_blocking = bool(modules.get('ad_blocking', False))
-    raw_domains = modules.get('blocked_domains', [])
-    has_custom_domains = isinstance(raw_domains, list) and len(raw_domains) > 0
-
-    conf_lines = [
-        'port=53',
-        f'interface={output_if}',
-        'except-interface=lo',
-        'bind-interfaces',
-        'domain-needed',
-        'bogus-priv',
-        'no-resolv',
-        'cache-size=2048',
-        f'address=/{BRIDGE_LOCAL_HOSTNAME}/{BRIDGE_LAN_IP}',
-        f'dhcp-range={BRIDGE_DHCP_RANGE}',
-        f'dhcp-option=option:router,{BRIDGE_LAN_IP}',
-        f'dhcp-option=option:dns-server,{BRIDGE_LAN_IP}',
-        f'dhcp-leasefile={DNSMASQ_LEASE_PATH}',
-        f'pid-file={DNSMASQ_PID_PATH}'
-    ]
-
-    if allow_upstream_dns and upstream_iface:
-        conf_lines.append(f'server=1.1.1.1@{upstream_iface}')
-        conf_lines.append(f'server=9.9.9.9@{upstream_iface}')
-
-    if allow_upstream_dns and (ad_blocking or has_custom_domains):
-        for canary in DOH_CANARY_DOMAINS:
-            conf_lines.append(f'address=/{canary}/')
-
-    if allow_upstream_dns and has_custom_domains:
-        for item in raw_domains:
-            if isinstance(item, str):
-                clean_domain = item.strip().lower()
-                if DOMAIN_REGEX.match(clean_domain):
-                    conf_lines.append(f'address=/{clean_domain}/')
-
-    if allow_upstream_dns and ad_blocking:
-        adblock_file = ensure_adblock_list()
-        conf_lines.append(f'addn-hosts={adblock_file}')
-
-    with open(DNSMASQ_CONF_PATH, 'w', encoding='utf-8') as cf:
-        cf.write('\n'.join(conf_lines) + '\n')
-    os.chmod(DNSMASQ_CONF_PATH, 0o644)
-
-    subprocess.run(
-        ['dnsmasq', f'--conf-file={DNSMASQ_CONF_PATH}'],
-        check=True,
+def _run_cmd(cmd: list, check: bool = True, input_data: str = None, timeout: float = None) -> subprocess.CompletedProcess:
+    """Execute a system command safely without shell interpolation."""
+    return subprocess.run(
+        cmd,
+        input=input_data,
+        check=check,
         capture_output=True,
-        text=True
+        text=True,
+        timeout=timeout
     )
 
 
-def apply_dns_sinkhole_redirect(output_if: str, enabled: bool) -> None:
-    """
-    Force all plain DNS traffic (UDP/TCP port 53) from output_if into the local
-    dnsmasq sinkhole so clients with hardcoded DNS servers cannot bypass filtering.
-    """
-    subprocess.run(['iptables', '-t', 'nat', '-F', 'PREROUTING'], check=False)
-    if enabled and output_if and IFACE_REGEX.match(output_if):
-        for proto in ('udp', 'tcp'):
-            subprocess.run(
-                [
-                    'iptables', '-t', 'nat', '-A', 'PREROUTING',
-                    '-i', output_if, '-p', proto, '--dport', '53',
-                    '-j', 'DNAT', '--to-destination', f'{BRIDGE_LAN_IP}:53'
-                ],
-                check=True
-            )
+def read_sysfs_attr(iface: str, attr: str) -> str:
+    """Read a single network interface attribute from /sys/class/net/<iface>/<attr>."""
+    path = os.path.join('/sys/class/net', iface, attr)
+    with open(path, 'r', encoding='utf-8') as f:
+        return f.read().strip()
 
 
-def teardown_wireguard() -> None:
-    """Bring down and remove the wg0 virtual interface if it currently exists."""
-    subprocess.run(['ip', 'link', 'set', 'dev', 'wg0', 'down'], check=False, capture_output=True)
-    subprocess.run(['ip', 'link', 'del', 'dev', 'wg0'], check=False, capture_output=True)
+def get_system_interfaces() -> list:
+    """Enumerate physical/virtual network interfaces via sysfs, excluding lo and wg*."""
+    net_dir = '/sys/class/net'
+    if not os.path.isdir(net_dir):
+        return []
 
-
-def flush_bridge_forwarding(output_if: str = '', preserve_output_lan: bool = False) -> None:
-    """Reset IPv4/IPv6 forwarding, DHCP/DNS service, policy routing rules, and iptables rules."""
-    stop_bridge_dhcp_dns()
-    subprocess.run(['sysctl', '-qw', 'net.ipv4.ip_forward=0'], check=False)
-    subprocess.run(['sysctl', '-qw', 'net.ipv6.conf.all.forwarding=0'], check=False)
-    subprocess.run(['iptables', '-F', 'FORWARD'], check=False)
-    subprocess.run(['iptables', '-P', 'FORWARD', 'ACCEPT'], check=False)
-    subprocess.run(['iptables', '-t', 'nat', '-F', 'PREROUTING'], check=False)
-    subprocess.run(['iptables', '-t', 'nat', '-F', 'POSTROUTING'], check=False)
-    subprocess.run(['iptables', '-t', 'mangle', '-F', 'FORWARD'], check=False)
-    subprocess.run(['ip6tables', '-F', 'FORWARD'], check=False)
-    subprocess.run(['ip6tables', '-P', 'FORWARD', 'ACCEPT'], check=False)
-
-    while True:
-        res = subprocess.run(
-            ['ip', 'rule', 'del', 'table', WG_ROUTING_TABLE],
-            check=False,
-            capture_output=True
-        )
-        if res.returncode != 0:
-            break
-
-    if output_if and IFACE_REGEX.match(output_if):
-        subprocess.run(
-            ['ip', 'rule', 'del', 'iif', output_if, 'table', WG_ROUTING_TABLE],
-            check=False,
-            capture_output=True
-        )
-
-    for iface_info in get_system_interfaces():
-        if preserve_output_lan and iface_info['name'] == output_if:
+    interfaces = []
+    for entry in sorted(os.listdir(net_dir)):
+        if entry == 'lo' or entry.startswith('wg'):
             continue
-        subprocess.run(
-            ['ip', 'address', 'del', BRIDGE_LAN_CIDR, 'dev', iface_info['name']],
-            check=False,
-            capture_output=True
-        )
-
-    subprocess.run(['ip', 'route', 'flush', 'table', WG_ROUTING_TABLE], check=False, capture_output=True)
-
-
-def factory_reset_system() -> dict:
-    """
-    Revert all kernel networking state, WireGuard interfaces, routing tables,
-    firewall rules, and overridden MAC addresses back to factory defaults.
-    """
-    flush_bridge_forwarding(preserve_output_lan=False)
-    teardown_wireguard()
-
-    # Restore original hardware MAC addresses if any interface was spoofed
-    factory_macs = load_factory_macs()
-    for iface, orig_mac in factory_macs.items():
-        if os.path.isdir(os.path.join('/sys/class/net', iface)):
-            try:
-                apply_interface_mac(iface, orig_mac)
-            except Exception as exc:
-                logger.warning('Failed to restore factory MAC on %s during reset: %s', iface, exc)
-
-    for state_file in (FACTORY_MAC_STORE, ADBLOCK_LIST_PATH, DNSMASQ_CONF_PATH, DNSMASQ_LEASE_PATH):
-        if os.path.exists(state_file):
-            try:
-                os.remove(state_file)
-            except OSError as exc:
-                logger.warning('Failed to remove state file %s: %s', state_file, exc)
-
-    logger.info('Completed full system factory reset (WireGuard removed, routing & firewall flushed).')
-    return {'status': 'ok'}
-
-
-def apply_bridge_routing(config: dict) -> dict:
-    """
-    Configure kernel packet forwarding, NAT, DHCP/DNS sinkhole filtering, Kill Switch,
-    and WireGuard tunnel (wg0) according to bridge_config while keeping the web UI
-    reachable on Output IF (192.168.50.1) and Input IF.
-    """
-    mode = config.get('routing_mode', 'no_connection')
-    input_if = config.get('input_if', {}).get('interface', '').strip()
-    output_if = config.get('output_if', {}).get('interface', '').strip()
-    vpn = config.get('vpn', {})
-    modules = config.get('modules', {})
-    kill_switch = bool(modules.get('kill_switch', False))
-    dns_filtering_active = bool(modules.get('ad_blocking', False)) or bool(modules.get('blocked_domains'))
-
-    has_valid_output = bool(output_if and IFACE_REGEX.match(output_if) and os.path.isdir(os.path.join('/sys/class/net', output_if)))
-    has_valid_input = bool(input_if and IFACE_REGEX.match(input_if) and os.path.isdir(os.path.join('/sys/class/net', input_if)))
-
-    flush_bridge_forwarding(output_if, preserve_output_lan=has_valid_output)
-    teardown_wireguard()
-
-    # Block IPv6 transit forwarding unconditionally to prevent IPv6 leaks
-    subprocess.run(['ip6tables', '-A', 'FORWARD', '-j', 'DROP'], check=False)
-
-    if mode == 'no_connection':
-        if has_valid_input:
-            subprocess.run(['ip', 'link', 'set', 'dev', input_if, 'up'], check=False, capture_output=True)
-
-        # Keep management subnet (192.168.50.1/24) and local DHCP active on Output IF so the web UI stays reachable
-        if has_valid_output:
-            try:
-                subprocess.run(['ip', 'link', 'set', 'dev', output_if, 'up'], check=True, capture_output=True, text=True)
-                subprocess.run(['ip', 'address', 'replace', BRIDGE_LAN_CIDR, 'dev', output_if], check=True, capture_output=True, text=True)
-                start_bridge_dhcp_dns(output_if, allow_upstream_dns=False)
-                subprocess.run(['iptables', '-A', 'FORWARD', '-i', output_if, '-j', 'DROP'], check=False)
-                subprocess.run(['iptables', '-A', 'FORWARD', '-o', output_if, '-j', 'DROP'], check=False)
-            except (subprocess.CalledProcessError, RuntimeError) as exc:
-                logger.warning('Failed to keep management LAN active on %s in no_connection mode: %s', output_if, exc)
-
-        logger.info('Bridge set to NO_CONNECTION mode; transit forwarding blocked (management UI active).')
-        return {'status': 'ok', 'mode': mode}
-
-    if not input_if or not output_if:
-        return {
-            'status': 'error',
-            'message': 'Both Input IF (WAN) and Output IF (Workstation) must be assigned.'
-        }
-
-    if not has_valid_input:
-        return {'status': 'error', 'message': f'Interface {input_if} does not exist.'}
-    if not has_valid_output:
-        return {'status': 'error', 'message': f'Interface {output_if} does not exist.'}
-
-    try:
-        subprocess.run(['ip', 'link', 'set', 'dev', input_if, 'up'], check=True, capture_output=True, text=True)
-        subprocess.run(['ip', 'link', 'set', 'dev', output_if, 'up'], check=True, capture_output=True, text=True)
-        subprocess.run(['ip', 'address', 'replace', BRIDGE_LAN_CIDR, 'dev', output_if], check=True, capture_output=True, text=True)
-    except subprocess.CalledProcessError as exc:
-        return {'status': 'error', 'message': f'Failed to configure bridge interfaces: {exc.stderr.strip()}'}
-
-    if mode == 'passthrough':
+        if not os.path.isdir(os.path.join(net_dir, entry)):
+            continue
         try:
-            start_bridge_dhcp_dns(output_if, upstream_iface=input_if, modules=modules, allow_upstream_dns=True)
-            apply_dns_sinkhole_redirect(output_if, enabled=dns_filtering_active)
+            interfaces.append({
+                'name': entry,
+                'mac': read_sysfs_attr(entry, 'address'),
+                'state': read_sysfs_attr(entry, 'operstate')
+            })
+        except OSError as exc:
+            logger.warning('Skipping interface %s due to sysfs read error: %s', entry, exc)
 
-            if kill_switch:
-                subprocess.run(['sysctl', '-qw', 'net.ipv4.ip_forward=0'], check=True)
-                subprocess.run(['iptables', '-A', 'FORWARD', '-i', output_if, '-j', 'DROP'], check=True)
-                logger.info('Kill Switch active in PASSTHROUGH mode: blocking unencrypted egress from %s.', output_if)
-                return {'status': 'ok', 'mode': mode, 'kill_switch_blocked': True}
-
-            subprocess.run(['sysctl', '-qw', 'net.ipv4.ip_forward=1'], check=True)
-            subprocess.run(
-                ['iptables', '-A', 'FORWARD', '-i', output_if, '-o', input_if, '-j', 'ACCEPT'],
-                check=True
-            )
-            subprocess.run(
-                [
-                    'iptables', '-A', 'FORWARD', '-i', input_if, '-o', output_if,
-                    '-m', 'conntrack', '--ctstate', 'RELATED,ESTABLISHED', '-j', 'ACCEPT'
-                ],
-                check=True
-            )
-            subprocess.run(
-                ['iptables', '-t', 'nat', '-A', 'POSTROUTING', '-o', input_if, '-j', 'MASQUERADE'],
-                check=True
-            )
-        except (subprocess.CalledProcessError, RuntimeError) as exc:
-            flush_bridge_forwarding(output_if, preserve_output_lan=True)
-            return {'status': 'error', 'message': f'Failed to configure passthrough forwarding: {exc}'}
-
-        logger.info('Bridge active in PASSTHROUGH mode (%s <-> %s).', output_if, input_if)
-        return {'status': 'ok', 'mode': mode}
-
-    if mode == 'vpn_tunnel':
-        if not shutil.which('wg'):
-            flush_bridge_forwarding(output_if, preserve_output_lan=True)
-            return {
-                'status': 'error',
-                'message': 'WireGuard CLI (wg) is not installed. Install package wireguard-tools.'
-            }
-
-        required_keys = ('server_pubkey', 'server_ip', 'server_port', 'tunnel_ip', 'private_key')
-        if any(not str(vpn.get(k, '')).strip() for k in required_keys):
-            flush_bridge_forwarding(output_if, preserve_output_lan=True)
-            return {
-                'status': 'error',
-                'message': 'Incomplete WireGuard configuration. Fill all VPN Server fields first.'
-            }
-
-        try:
-            ipaddress.ip_interface(vpn['tunnel_ip'].strip())
-        except ValueError:
-            flush_bridge_forwarding(output_if, preserve_output_lan=True)
-            return {'status': 'error', 'message': 'Invalid Bridge Tunnel IP CIDR.'}
-
-        allowed_ips = vpn.get('allowed_ips', '0.0.0.0/0').strip() or '0.0.0.0/0'
-        endpoint = f"{vpn['server_ip'].strip()}:{vpn['server_port'].strip()}"
-
-        fd, key_path = tempfile.mkstemp(dir=SOCKET_DIR, prefix='.wg_priv_', suffix='.key')
-        try:
-            with os.fdopen(fd, 'w', encoding='utf-8') as kf:
-                kf.write(vpn['private_key'].strip() + '\n')
-            os.chmod(key_path, 0o600)
-
-            # 1. Create and configure the kernel WireGuard interface
-            subprocess.run(['ip', 'link', 'add', 'dev', 'wg0', 'type', 'wireguard'], check=True, capture_output=True, text=True)
-            subprocess.run(['ip', 'address', 'add', 'dev', 'wg0', vpn['tunnel_ip'].strip()], check=True, capture_output=True, text=True)
-            subprocess.run(
-                [
-                    'wg', 'set', 'wg0',
-                    'private-key', key_path,
-                    'peer', vpn['server_pubkey'].strip(),
-                    'endpoint', endpoint,
-                    'allowed-ips', allowed_ips,
-                    'persistent-keepalive', '25'
-                ],
-                check=True,
-                capture_output=True,
-                text=True
-            )
-            subprocess.run(['ip', 'link', 'set', 'mtu', '1420', 'up', 'dev', 'wg0'], check=True, capture_output=True, text=True)
-
-            # 2. Set loose reverse-path filtering so return packets on wg0 are not dropped
-            subprocess.run(['sysctl', '-qw', 'net.ipv4.conf.all.rp_filter=2'], check=False)
-            subprocess.run(['sysctl', '-qw', 'net.ipv4.conf.default.rp_filter=2'], check=False)
-            subprocess.run(['sysctl', '-qw', 'net.ipv4.conf.wg0.rp_filter=2'], check=False)
-
-            # 3. Start DHCP/DNS sinkhole on Output IF with upstream DNS bound to wg0
-            start_bridge_dhcp_dns(output_if, upstream_iface='wg0', modules=modules, allow_upstream_dns=True)
-            apply_dns_sinkhole_redirect(output_if, enabled=dns_filtering_active)
-
-            # 4. Route all workstation (output_if) transit traffic into wg0 via dedicated routing table 51820
-            #    (local traffic destined for 192.168.50.1 hits the kernel 'local' table at priority 0 first)
-            subprocess.run(['ip', 'route', 'add', 'default', 'dev', 'wg0', 'table', WG_ROUTING_TABLE], check=True, capture_output=True, text=True)
-            subprocess.run(['ip', 'rule', 'add', 'iif', output_if, 'table', WG_ROUTING_TABLE, 'priority', '100'], check=True, capture_output=True, text=True)
-
-            if kill_switch:
-                subprocess.run(
-                    ['ip', 'route', 'add', 'blackhole', 'default', 'metric', '1000', 'table', WG_ROUTING_TABLE],
-                    check=True,
-                    capture_output=True,
-                    text=True
-                )
-
-            # 5. Enable IPv4 forwarding, clamp TCP MSS to wg0 PMTU, and enforce firewall policy
-            subprocess.run(['sysctl', '-qw', 'net.ipv4.ip_forward=1'], check=True)
-            subprocess.run(
-                [
-                    'iptables', '-t', 'mangle', '-A', 'FORWARD',
-                    '-o', 'wg0', '-p', 'tcp', '--tcp-flags', 'SYN,RST', 'SYN',
-                    '-j', 'TCPMSS', '--clamp-mss-to-pmtu'
-                ],
-                check=True
-            )
-            subprocess.run(['iptables', '-A', 'FORWARD', '-i', output_if, '-o', 'wg0', '-j', 'ACCEPT'], check=True)
-            subprocess.run(
-                [
-                    'iptables', '-A', 'FORWARD', '-i', 'wg0', '-o', output_if,
-                    '-m', 'conntrack', '--ctstate', 'RELATED,ESTABLISHED', '-j', 'ACCEPT'
-                ],
-                check=True
-            )
-
-            if kill_switch:
-                subprocess.run(['iptables', '-A', 'FORWARD', '-i', output_if, '-o', input_if, '-j', 'DROP'], check=True)
-                subprocess.run(['iptables', '-A', 'FORWARD', '-i', output_if, '-j', 'DROP'], check=True)
-
-            subprocess.run(['iptables', '-t', 'nat', '-A', 'POSTROUTING', '-o', 'wg0', '-j', 'MASQUERADE'], check=True)
-
-        except (subprocess.CalledProcessError, RuntimeError) as exc:
-            err_detail = exc.stderr.strip() if getattr(exc, 'stderr', None) else str(exc)
-            logger.error('Failed to establish WireGuard tunnel: %s', err_detail)
-            teardown_wireguard()
-            flush_bridge_forwarding(output_if, preserve_output_lan=True)
-            if kill_switch and input_if and output_if:
-                subprocess.run(['iptables', '-A', 'FORWARD', '-i', output_if, '-j', 'DROP'], check=False)
-            return {
-                'status': 'error',
-                'message': f'Failed to bring up WireGuard tunnel: {err_detail}'
-            }
-        finally:
-            if os.path.exists(key_path):
-                os.remove(key_path)
-
-        logger.info('WireGuard tunnel wg0 established to %s (kill_switch=%s, ad_blocking=%s).', endpoint, kill_switch, modules.get('ad_blocking'))
-        return {'status': 'ok', 'mode': mode, 'endpoint': endpoint}
-
-    return {'status': 'error', 'message': f'Unsupported routing mode: {mode}'}
+    return interfaces
 
 
-def get_vpn_tunnel_stats(tunnel_ip_cidr: str = '') -> dict:
-    """
-    Collect real-time rx_bytes, tx_bytes, and packet loss percentage directly from
-    kernel sysfs counters and WireGuard handshake state without blocking on ICMP ping.
-    """
-    wg_sysfs = '/sys/class/net/wg0'
-    if not os.path.isdir(wg_sysfs):
-        return {
-            'status': 'ok',
-            'tunnel_up': False,
-            'rx_bytes': 0,
-            'tx_bytes': 0,
-            'packet_loss': 100.0,
-            'timestamp': time.monotonic()
-        }
-
-    try:
-        rx_bytes = int(read_sysfs_attr('wg0', 'statistics/rx_bytes'))
-        tx_bytes = int(read_sysfs_attr('wg0', 'statistics/tx_bytes'))
-        rx_pkts = int(read_sysfs_attr('wg0', 'statistics/rx_packets'))
-        tx_pkts = int(read_sysfs_attr('wg0', 'statistics/tx_packets'))
-        rx_drop = int(read_sysfs_attr('wg0', 'statistics/rx_dropped'))
-        tx_drop = int(read_sysfs_attr('wg0', 'statistics/tx_dropped'))
-        rx_err = int(read_sysfs_attr('wg0', 'statistics/rx_errors'))
-        tx_err = int(read_sysfs_attr('wg0', 'statistics/tx_errors'))
-    except (OSError, ValueError):
-        rx_bytes = tx_bytes = 0
-        rx_pkts = tx_pkts = rx_drop = tx_drop = rx_err = tx_err = 0
-
-    lost_pkts = rx_drop + tx_drop + rx_err + tx_err
-    total_pkts = rx_pkts + tx_pkts + lost_pkts
-    packet_loss = round((lost_pkts / total_pkts) * 100.0, 1) if total_pkts > 0 else 0.0
-
-    # Verify WireGuard handshake freshness (if handshake is older than 180s, link is stalled)
-    wg_bin = shutil.which('wg')
-    if wg_bin:
-        try:
-            hs_proc = subprocess.run(
-                [wg_bin, 'show', 'wg0', 'latest-handshakes'],
-                capture_output=True,
-                text=True,
-                timeout=1.0
-            )
-            lines = [ln.strip() for ln in hs_proc.stdout.splitlines() if ln.strip()]
-            if lines:
-                parts = lines[0].split()
-                if len(parts) == 2 and parts[1].isdigit():
-                    last_hs = int(parts[1])
-                    if last_hs == 0 or (int(time.time()) - last_hs) > 180:
-                        packet_loss = 100.0
-        except (subprocess.TimeoutExpired, OSError, ValueError):
-            pass
-
-    return {
-        'status': 'ok',
-        'tunnel_up': True,
-        'rx_bytes': rx_bytes,
-        'tx_bytes': tx_bytes,
-        'packet_loss': packet_loss,
-        'timestamp': time.monotonic()
-    }
-
+# ==============================================================================
+# 3. MAC Address Spoofing & Factory Hardware Persistence
+# ==============================================================================
 
 def load_factory_macs() -> dict:
-    """Load persisted factory MAC addresses from disk."""
+    """Load original hardware MAC addresses persisted prior to spoofing."""
     if not os.path.exists(FACTORY_MAC_STORE):
         return {}
     try:
@@ -632,7 +163,7 @@ def load_factory_macs() -> dict:
 
 
 def save_factory_mac(iface: str, mac: str) -> None:
-    """Persist the original hardware MAC address before the first override."""
+    """Record an interface's original hardware MAC address if not already stored."""
     os.makedirs(STATE_DIR, exist_ok=True)
     store = load_factory_macs()
     if iface not in store:
@@ -642,17 +173,9 @@ def save_factory_mac(iface: str, mac: str) -> None:
         os.chmod(FACTORY_MAC_STORE, 0o600)
 
 
-def read_sysfs_attr(iface: str, attr: str) -> str:
-    """Read a single attribute file from /sys/class/net/<iface>/<attr>."""
-    path = os.path.join('/sys/class/net', iface, attr)
-    with open(path, 'r', encoding='utf-8') as f:
-        return f.read().strip()
-
-
 def is_valid_unicast_mac(mac: str) -> bool:
     """
-    Validate MAC-48 syntax and ensure the least significant bit of the first octet is 0
-    (IEEE 802 unicast requirement; Linux kernel rejects multicast MACs on interfaces).
+    Validate IEEE 802 MAC-48 format and verify the unicast bit (LSB of first octet == 0).
     """
     if not MAC_REGEX.match(mac):
         return False
@@ -660,52 +183,21 @@ def is_valid_unicast_mac(mac: str) -> bool:
     return (first_octet & 1) == 0 and mac.lower() != '00:00:00:00:00:00'
 
 
-def get_system_interfaces() -> list:
-    """Enumerate manageable network interfaces via sysfs, excluding loopback and WireGuard."""
-    net_dir = '/sys/class/net'
-    interfaces = []
-
-    if not os.path.isdir(net_dir):
-        return interfaces
-
-    for entry in sorted(os.listdir(net_dir)):
-        if entry == 'lo' or entry.startswith('wg'):
-            continue
-        iface_path = os.path.join(net_dir, entry)
-        if not os.path.isdir(iface_path):
-            continue
-        try:
-            current_mac = read_sysfs_attr(entry, 'address')
-            operstate = read_sysfs_attr(entry, 'operstate')
-            interfaces.append({
-                'name': entry,
-                'mac': current_mac,
-                'state': operstate
-            })
-        except OSError as exc:
-            logger.warning('Skipping interface %s due to sysfs read error: %s', entry, exc)
-
-    return interfaces
-
-
 def apply_interface_mac(iface: str, new_mac: str) -> dict:
     """
-    Override an interface MAC address or restore its factory MAC when new_mac is empty.
-    Performs independent server-side validation as required by specification 1.4.1.8.
+    Set a spoofed MAC address on an interface, or restore its factory MAC when new_mac is empty.
     """
     if not IFACE_REGEX.match(iface):
         return {'status': 'error', 'message': 'Invalid interface identifier.'}
 
-    sysfs_iface_path = os.path.join('/sys/class/net', iface)
-    if iface == 'lo' or not os.path.isdir(sysfs_iface_path):
+    if iface == 'lo' or not os.path.isdir(os.path.join('/sys/class/net', iface)):
         return {'status': 'error', 'message': f'Network interface {iface} does not exist.'}
 
     current_mac = read_sysfs_attr(iface, 'address').lower()
     save_factory_mac(iface, current_mac)
 
     if new_mac == '':
-        factory_store = load_factory_macs()
-        target_mac = factory_store.get(iface, current_mac)
+        target_mac = load_factory_macs().get(iface, current_mac)
     else:
         target_mac = new_mac.strip().lower()
         if not is_valid_unicast_mac(target_mac):
@@ -723,33 +215,29 @@ def apply_interface_mac(iface: str, new_mac: str) -> dict:
         }
 
     try:
-        subprocess.run(['ip', 'link', 'set', 'dev', iface, 'down'], check=True, capture_output=True, text=True)
-        subprocess.run(['ip', 'link', 'set', 'dev', iface, 'address', target_mac], check=True, capture_output=True, text=True)
-        subprocess.run(['ip', 'link', 'set', 'dev', iface, 'up'], check=True, capture_output=True, text=True)
+        _run_cmd(['ip', 'link', 'set', 'dev', iface, 'down'])
+        _run_cmd(['ip', 'link', 'set', 'dev', iface, 'address', target_mac])
+        _run_cmd(['ip', 'link', 'set', 'dev', iface, 'up'])
     except subprocess.CalledProcessError as exc:
         logger.error('Failed to set MAC %s on %s: %s', target_mac, iface, exc.stderr.strip())
-        subprocess.run(['ip', 'link', 'set', 'dev', iface, 'up'], check=False)
+        _run_cmd(['ip', 'link', 'set', 'dev', iface, 'up'], check=False)
         return {'status': 'error', 'message': f'Kernel rejected MAC change: {exc.stderr.strip()}'}
 
     logger.info('Updated MAC address on %s: %s -> %s', iface, current_mac, target_mac)
     return {'status': 'ok', 'interface': iface, 'mac': target_mac}
 
 
+# ==============================================================================
+# 4. WireGuard Key Management & Tunnel Telemetry
+# ==============================================================================
+
 def generate_wireguard_keypair() -> dict:
-    """Generate a Curve25519 WireGuard keypair using wg CLI or cryptography fallback."""
+    """Generate a Curve25519 WireGuard keypair using wg CLI or Python cryptography fallback."""
     wg_bin = shutil.which('wg')
     if wg_bin:
         try:
-            priv_proc = subprocess.run([wg_bin, 'genkey'], check=True, capture_output=True, text=True)
-            private_key = priv_proc.stdout.strip()
-            pub_proc = subprocess.run(
-                [wg_bin, 'pubkey'],
-                input=private_key + '\n',
-                check=True,
-                capture_output=True,
-                text=True
-            )
-            public_key = pub_proc.stdout.strip()
+            private_key = _run_cmd([wg_bin, 'genkey']).stdout.strip()
+            public_key = _run_cmd([wg_bin, 'pubkey'], input_data=private_key + '\n').stdout.strip()
             return {'status': 'ok', 'private_key': private_key, 'public_key': public_key}
         except subprocess.CalledProcessError as exc:
             return {'status': 'error', 'message': f'WireGuard key generation failed: {exc.stderr.strip()}'}
@@ -789,14 +277,8 @@ def derive_wireguard_pubkey(private_key: str) -> dict:
     wg_bin = shutil.which('wg')
     if wg_bin:
         try:
-            pub_proc = subprocess.run(
-                [wg_bin, 'pubkey'],
-                input=private_key.strip() + '\n',
-                check=True,
-                capture_output=True,
-                text=True
-            )
-            return {'status': 'ok', 'public_key': pub_proc.stdout.strip()}
+            public_key = _run_cmd([wg_bin, 'pubkey'], input_data=private_key.strip() + '\n').stdout.strip()
+            return {'status': 'ok', 'public_key': public_key}
         except subprocess.CalledProcessError as exc:
             return {'status': 'error', 'message': f'Failed to derive public key: {exc.stderr.strip()}'}
 
@@ -814,8 +296,483 @@ def derive_wireguard_pubkey(private_key: str) -> dict:
         return {'status': 'error', 'message': f'Failed to derive public key: {exc}'}
 
 
+def get_vpn_tunnel_stats() -> dict:
+    """
+    Read real-time byte/packet counters from /sys/class/net/wg0 and check WireGuard
+    handshake freshness (marking link as stalled at 100% loss if handshake > 180s).
+    """
+    if not os.path.isdir('/sys/class/net/wg0'):
+        return {
+            'status': 'ok',
+            'tunnel_up': False,
+            'rx_bytes': 0,
+            'tx_bytes': 0,
+            'packet_loss': 100.0,
+            'timestamp': time.monotonic()
+        }
+
+    try:
+        rx_bytes = int(read_sysfs_attr('wg0', 'statistics/rx_bytes'))
+        tx_bytes = int(read_sysfs_attr('wg0', 'statistics/tx_bytes'))
+        rx_pkts = int(read_sysfs_attr('wg0', 'statistics/rx_packets'))
+        tx_pkts = int(read_sysfs_attr('wg0', 'statistics/tx_packets'))
+        rx_drop = int(read_sysfs_attr('wg0', 'statistics/rx_dropped'))
+        tx_drop = int(read_sysfs_attr('wg0', 'statistics/tx_dropped'))
+        rx_err = int(read_sysfs_attr('wg0', 'statistics/rx_errors'))
+        tx_err = int(read_sysfs_attr('wg0', 'statistics/tx_errors'))
+    except (OSError, ValueError):
+        rx_bytes = tx_bytes = 0
+        rx_pkts = tx_pkts = rx_drop = tx_drop = rx_err = tx_err = 0
+
+    lost_pkts = rx_drop + tx_drop + rx_err + tx_err
+    total_pkts = rx_pkts + tx_pkts + lost_pkts
+    packet_loss = round((lost_pkts / total_pkts) * 100.0, 1) if total_pkts > 0 else 0.0
+
+    wg_bin = shutil.which('wg')
+    if wg_bin:
+        try:
+            hs_proc = _run_cmd([wg_bin, 'show', 'wg0', 'latest-handshakes'], check=False, timeout=1.0)
+            lines = [ln.strip() for ln in hs_proc.stdout.splitlines() if ln.strip()]
+            if lines:
+                parts = lines[0].split()
+                if len(parts) == 2 and parts[1].isdigit():
+                    last_hs = int(parts[1])
+                    if last_hs == 0 or (int(time.time()) - last_hs) > 180:
+                        packet_loss = 100.0
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            pass
+
+    return {
+        'status': 'ok',
+        'tunnel_up': True,
+        'rx_bytes': rx_bytes,
+        'tx_bytes': tx_bytes,
+        'packet_loss': packet_loss,
+        'timestamp': time.monotonic()
+    }
+
+
+# ==============================================================================
+# 5. DNS Sinkhole & Ad-Blocking (dnsmasq)
+# ==============================================================================
+
+def ensure_adblock_list() -> str:
+    """Ensure a valid hosts-format blocklist exists on disk for dnsmasq addn-hosts."""
+    os.makedirs(STATE_DIR, exist_ok=True)
+    if not os.path.exists(ADBLOCK_LIST_PATH) or os.path.getsize(ADBLOCK_LIST_PATH) == 0:
+        with open(ADBLOCK_LIST_PATH, 'w', encoding='utf-8') as af:
+            for domain in DEFAULT_ADBLOCK_DOMAINS:
+                af.write(f'0.0.0.0 {domain}\n')
+        os.chmod(ADBLOCK_LIST_PATH, 0o644)
+    return ADBLOCK_LIST_PATH
+
+
+def update_adblock_blocklist() -> dict:
+    """
+    Download StevenBlack's unified hosts blocklist, validate every domain against
+    DOMAIN_REGEX, and atomically replace adblock.hosts for O(1) dnsmasq lookup.
+    """
+    os.makedirs(STATE_DIR, exist_ok=True)
+    req = urllib.request.Request(
+        ADBLOCK_SOURCE_URL,
+        headers={'User-Agent': 'STLTH-Bridge-DNS-Sinkhole/1.0'}
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15.0) as resp:
+            raw_lines = resp.read().decode('utf-8', errors='ignore').splitlines()
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        logger.warning('Failed to download upstream adblock list: %s', exc)
+        ensure_adblock_list()
+        return {'status': 'error', 'message': f'Failed to fetch upstream blocklist: {exc}'}
+
+    compiled_rules = set()
+    for raw_line in raw_lines:
+        line = raw_line.split('#', 1)[0].strip()
+        if not line:
+            continue
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] in ('0.0.0.0', '127.0.0.1'):
+            candidate = parts[1].strip().lower()
+            if candidate in ('localhost', 'localhost.localdomain', 'local', 'broadcasthost'):
+                continue
+            if DOMAIN_REGEX.match(candidate):
+                compiled_rules.add(f'0.0.0.0 {candidate}\n')
+
+    if len(compiled_rules) < 100:
+        return {
+            'status': 'error',
+            'message': 'Downloaded blocklist contained too few valid rules; keeping existing list.'
+        }
+
+    fd, temp_path = tempfile.mkstemp(dir=STATE_DIR, prefix='.adblock_', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as tf:
+            tf.writelines(sorted(compiled_rules))
+            tf.flush()
+            os.fsync(tf.fileno())
+        os.chmod(temp_path, 0o644)
+        os.replace(temp_path, ADBLOCK_LIST_PATH)
+    except Exception:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+        raise
+
+    logger.info('Updated DNS sinkhole hosts list with %d rules.', len(compiled_rules))
+    return {'status': 'ok', 'rules_count': len(compiled_rules)}
+
+
+def stop_bridge_dhcp_dns() -> None:
+    """Stop the bridge-managed dnsmasq daemon if currently running."""
+    if os.path.exists(DNSMASQ_PID_PATH):
+        try:
+            with open(DNSMASQ_PID_PATH, 'r', encoding='utf-8') as pf:
+                pid = int(pf.read().strip())
+            os.kill(pid, signal.SIGTERM)
+        except (OSError, ValueError):
+            pass
+        if os.path.exists(DNSMASQ_PID_PATH):
+            os.remove(DNSMASQ_PID_PATH)
+
+
+def start_bridge_dhcp_dns(
+    output_if: str,
+    upstream_iface: str = '',
+    modules: dict = None,
+    allow_upstream_dns: bool = True
+) -> None:
+    """
+    Start an isolated dnsmasq instance bound exclusively to output_if.
+    Always serves DHCP and resolves stlth.local -> 192.168.50.1 so the management UI
+    remains accessible even when external DNS forwarding is disabled.
+    """
+    stop_bridge_dhcp_dns()
+
+    if not shutil.which('dnsmasq'):
+        raise RuntimeError('dnsmasq is not installed. Run: sudo apt install -y dnsmasq')
+
+    modules = modules or {}
+    ad_blocking = bool(modules.get('ad_blocking', False))
+    raw_domains = modules.get('blocked_domains', [])
+    has_custom_domains = isinstance(raw_domains, list) and len(raw_domains) > 0
+
+    conf_lines = [
+        'port=53',
+        f'interface={output_if}',
+        'except-interface=lo',
+        'bind-interfaces',
+        'domain-needed',
+        'bogus-priv',
+        'no-resolv',
+        'cache-size=2048',
+        f'address=/{BRIDGE_LOCAL_HOSTNAME}/{BRIDGE_LAN_IP}',
+        f'dhcp-range={BRIDGE_DHCP_RANGE}',
+        f'dhcp-option=option:router,{BRIDGE_LAN_IP}',
+        f'dhcp-option=option:dns-server,{BRIDGE_LAN_IP}',
+        f'dhcp-leasefile={DNSMASQ_LEASE_PATH}',
+        f'pid-file={DNSMASQ_PID_PATH}'
+    ]
+
+    if allow_upstream_dns and upstream_iface:
+        conf_lines.append(f'server=1.1.1.1@{upstream_iface}')
+        conf_lines.append(f'server=9.9.9.9@{upstream_iface}')
+
+        if ad_blocking or has_custom_domains:
+            for canary in DOH_CANARY_DOMAINS:
+                conf_lines.append(f'address=/{canary}/')
+
+        if has_custom_domains:
+            for item in raw_domains:
+                if isinstance(item, str):
+                    clean_domain = item.strip().lower()
+                    if DOMAIN_REGEX.match(clean_domain):
+                        conf_lines.append(f'address=/{clean_domain}/')
+
+        if ad_blocking:
+            conf_lines.append(f'addn-hosts={ensure_adblock_list()}')
+
+    with open(DNSMASQ_CONF_PATH, 'w', encoding='utf-8') as cf:
+        cf.write('\n'.join(conf_lines) + '\n')
+    os.chmod(DNSMASQ_CONF_PATH, 0o644)
+
+    _run_cmd(['dnsmasq', f'--conf-file={DNSMASQ_CONF_PATH}'])
+
+
+def apply_dns_sinkhole_redirect(output_if: str, enabled: bool) -> None:
+    """
+    Transparently redirect plaintext DNS (UDP/TCP 53) from output_if to local dnsmasq
+    so workstations with hardcoded DNS resolvers cannot bypass domain filtering.
+    """
+    _run_cmd(['iptables', '-t', 'nat', '-F', 'PREROUTING'], check=False)
+    if enabled and output_if and IFACE_REGEX.match(output_if):
+        for proto in ('udp', 'tcp'):
+            _run_cmd([
+                'iptables', '-t', 'nat', '-A', 'PREROUTING',
+                '-i', output_if, '-p', proto, '--dport', '53',
+                '-j', 'DNAT', '--to-destination', f'{BRIDGE_LAN_IP}:53'
+            ])
+
+
+# ==============================================================================
+# 6. Kernel Routing, Firewall & Policy Tables
+# ==============================================================================
+
+def teardown_wireguard() -> None:
+    """Shut down and delete the wg0 kernel interface if present."""
+    _run_cmd(['ip', 'link', 'set', 'dev', 'wg0', 'down'], check=False)
+    _run_cmd(['ip', 'link', 'del', 'dev', 'wg0'], check=False)
+
+
+def flush_bridge_forwarding(output_if: str = '', preserve_output_lan: bool = False) -> None:
+    """Reset IP forwarding, dnsmasq, policy routing rules, and netfilter tables."""
+    stop_bridge_dhcp_dns()
+    _run_cmd(['sysctl', '-qw', 'net.ipv4.ip_forward=0'], check=False)
+    _run_cmd(['sysctl', '-qw', 'net.ipv6.conf.all.forwarding=0'], check=False)
+
+    for table_args in (
+        ['iptables', '-F', 'FORWARD'],
+        ['iptables', '-P', 'FORWARD', 'ACCEPT'],
+        ['iptables', '-t', 'nat', '-F', 'PREROUTING'],
+        ['iptables', '-t', 'nat', '-F', 'POSTROUTING'],
+        ['iptables', '-t', 'mangle', '-F', 'FORWARD'],
+        ['ip6tables', '-F', 'FORWARD'],
+        ['ip6tables', '-P', 'FORWARD', 'ACCEPT'],
+    ):
+        _run_cmd(table_args, check=False)
+
+    while _run_cmd(['ip', 'rule', 'del', 'table', WG_ROUTING_TABLE], check=False).returncode == 0:
+        pass
+
+    if output_if and IFACE_REGEX.match(output_if):
+        _run_cmd(['ip', 'rule', 'del', 'iif', output_if, 'table', WG_ROUTING_TABLE], check=False)
+
+    for iface_info in get_system_interfaces():
+        if preserve_output_lan and iface_info['name'] == output_if:
+            continue
+        _run_cmd(['ip', 'address', 'del', BRIDGE_LAN_CIDR, 'dev', iface_info['name']], check=False)
+
+    _run_cmd(['ip', 'route', 'flush', 'table', WG_ROUTING_TABLE], check=False)
+
+
+def factory_reset_system() -> dict:
+    """
+    Revert all kernel networking state, WireGuard interfaces, routing tables,
+    firewall rules, and spoofed MAC addresses back to factory defaults.
+    """
+    flush_bridge_forwarding(preserve_output_lan=False)
+    teardown_wireguard()
+
+    for iface, orig_mac in load_factory_macs().items():
+        if os.path.isdir(os.path.join('/sys/class/net', iface)):
+            try:
+                apply_interface_mac(iface, orig_mac)
+            except Exception as exc:
+                logger.warning('Failed to restore factory MAC on %s during reset: %s', iface, exc)
+
+    for state_file in (FACTORY_MAC_STORE, ADBLOCK_LIST_PATH, DNSMASQ_CONF_PATH, DNSMASQ_LEASE_PATH):
+        if os.path.exists(state_file):
+            try:
+                os.remove(state_file)
+            except OSError as exc:
+                logger.warning('Failed to remove state file %s: %s', state_file, exc)
+
+    logger.info('Completed full system factory reset (WireGuard removed, routing & firewall flushed).')
+    return {'status': 'ok'}
+
+
+def apply_bridge_routing(config: dict) -> dict:
+    """
+    Apply bridge packet forwarding, NAT, DNS sinkhole, Kill Switch, and WireGuard
+    tunnel configuration while preserving management UI reachability.
+    """
+    mode = config.get('routing_mode', 'no_connection')
+    input_if = config.get('input_if', {}).get('interface', '').strip()
+    output_if = config.get('output_if', {}).get('interface', '').strip()
+    vpn = config.get('vpn', {})
+    modules = config.get('modules', {})
+    kill_switch = bool(modules.get('kill_switch', False))
+    dns_filtering_active = bool(modules.get('ad_blocking', False)) or bool(modules.get('blocked_domains'))
+
+    has_valid_output = bool(
+        output_if and IFACE_REGEX.match(output_if) and os.path.isdir(os.path.join('/sys/class/net', output_if))
+    )
+    has_valid_input = bool(
+        input_if and IFACE_REGEX.match(input_if) and os.path.isdir(os.path.join('/sys/class/net', input_if))
+    )
+
+    flush_bridge_forwarding(output_if, preserve_output_lan=has_valid_output)
+    teardown_wireguard()
+
+    # Drop all IPv6 transit traffic unconditionally to prevent IPv6 leaks
+    _run_cmd(['ip6tables', '-A', 'FORWARD', '-j', 'DROP'], check=False)
+
+    if mode == 'no_connection':
+        if has_valid_input:
+            _run_cmd(['ip', 'link', 'set', 'dev', input_if, 'up'], check=False)
+
+        if has_valid_output:
+            try:
+                _run_cmd(['ip', 'link', 'set', 'dev', output_if, 'up'])
+                _run_cmd(['ip', 'address', 'replace', BRIDGE_LAN_CIDR, 'dev', output_if])
+                start_bridge_dhcp_dns(output_if, allow_upstream_dns=False)
+                _run_cmd(['iptables', '-A', 'FORWARD', '-i', output_if, '-j', 'DROP'], check=False)
+                _run_cmd(['iptables', '-A', 'FORWARD', '-o', output_if, '-j', 'DROP'], check=False)
+            except (subprocess.CalledProcessError, RuntimeError) as exc:
+                logger.warning('Failed to keep management LAN active on %s in no_connection mode: %s', output_if, exc)
+
+        logger.info('Bridge set to NO_CONNECTION mode; transit forwarding blocked (management UI active).')
+        return {'status': 'ok', 'mode': mode}
+
+    if not input_if or not output_if:
+        return {
+            'status': 'error',
+            'message': 'Both Input IF (WAN) and Output IF (Workstation) must be assigned.'
+        }
+
+    if not has_valid_input:
+        return {'status': 'error', 'message': f'Interface {input_if} does not exist.'}
+    if not has_valid_output:
+        return {'status': 'error', 'message': f'Interface {output_if} does not exist.'}
+
+    try:
+        _run_cmd(['ip', 'link', 'set', 'dev', input_if, 'up'])
+        _run_cmd(['ip', 'link', 'set', 'dev', output_if, 'up'])
+        _run_cmd(['ip', 'address', 'replace', BRIDGE_LAN_CIDR, 'dev', output_if])
+    except subprocess.CalledProcessError as exc:
+        return {'status': 'error', 'message': f'Failed to configure bridge interfaces: {exc.stderr.strip()}'}
+
+    if mode == 'passthrough':
+        try:
+            start_bridge_dhcp_dns(output_if, upstream_iface=input_if, modules=modules, allow_upstream_dns=True)
+            apply_dns_sinkhole_redirect(output_if, enabled=dns_filtering_active)
+
+            if kill_switch:
+                _run_cmd(['sysctl', '-qw', 'net.ipv4.ip_forward=0'])
+                _run_cmd(['iptables', '-A', 'FORWARD', '-i', output_if, '-j', 'DROP'])
+                logger.info('Kill Switch active in PASSTHROUGH mode: blocking unencrypted egress from %s.', output_if)
+                return {'status': 'ok', 'mode': mode, 'kill_switch_blocked': True}
+
+            _run_cmd(['sysctl', '-qw', 'net.ipv4.ip_forward=1'])
+            _run_cmd(['iptables', '-A', 'FORWARD', '-i', output_if, '-o', input_if, '-j', 'ACCEPT'])
+            _run_cmd([
+                'iptables', '-A', 'FORWARD', '-i', input_if, '-o', output_if,
+                '-m', 'conntrack', '--ctstate', 'RELATED,ESTABLISHED', '-j', 'ACCEPT'
+            ])
+            _run_cmd(['iptables', '-t', 'nat', '-A', 'POSTROUTING', '-o', input_if, '-j', 'MASQUERADE'])
+        except (subprocess.CalledProcessError, RuntimeError) as exc:
+            flush_bridge_forwarding(output_if, preserve_output_lan=True)
+            return {'status': 'error', 'message': f'Failed to configure passthrough forwarding: {exc}'}
+
+        logger.info('Bridge active in PASSTHROUGH mode (%s <-> %s).', output_if, input_if)
+        return {'status': 'ok', 'mode': mode}
+
+    if mode == 'vpn_tunnel':
+        if not shutil.which('wg'):
+            flush_bridge_forwarding(output_if, preserve_output_lan=True)
+            return {
+                'status': 'error',
+                'message': 'WireGuard CLI (wg) is not installed. Install package wireguard-tools.'
+            }
+
+        required_keys = ('server_pubkey', 'server_ip', 'server_port', 'tunnel_ip', 'private_key')
+        if any(not str(vpn.get(k, '')).strip() for k in required_keys):
+            flush_bridge_forwarding(output_if, preserve_output_lan=True)
+            return {
+                'status': 'error',
+                'message': 'Incomplete WireGuard configuration. Fill all VPN Server fields first.'
+            }
+
+        try:
+            ipaddress.ip_interface(vpn['tunnel_ip'].strip())
+        except ValueError:
+            flush_bridge_forwarding(output_if, preserve_output_lan=True)
+            return {'status': 'error', 'message': 'Invalid Bridge Tunnel IP CIDR.'}
+
+        allowed_ips = vpn.get('allowed_ips', '0.0.0.0/0').strip() or '0.0.0.0/0'
+        endpoint = f"{vpn['server_ip'].strip()}:{vpn['server_port'].strip()}"
+
+        fd, key_path = tempfile.mkstemp(dir=SOCKET_DIR, prefix='.wg_priv_', suffix='.key')
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as kf:
+                kf.write(vpn['private_key'].strip() + '\n')
+            os.chmod(key_path, 0o600)
+
+            # 1. Create and bring up the kernel WireGuard interface
+            _run_cmd(['ip', 'link', 'add', 'dev', 'wg0', 'type', 'wireguard'])
+            _run_cmd(['ip', 'address', 'add', 'dev', 'wg0', vpn['tunnel_ip'].strip()])
+            _run_cmd([
+                'wg', 'set', 'wg0',
+                'private-key', key_path,
+                'peer', vpn['server_pubkey'].strip(),
+                'endpoint', endpoint,
+                'allowed-ips', allowed_ips,
+                'persistent-keepalive', '25'
+            ])
+            _run_cmd(['ip', 'link', 'set', 'mtu', '1420', 'up', 'dev', 'wg0'])
+
+            # 2. Relax rp_filter so asymmetric return traffic on wg0 is accepted
+            for rp_key in ('all', 'default', 'wg0'):
+                _run_cmd(['sysctl', '-qw', f'net.ipv4.conf.{rp_key}.rp_filter=2'], check=False)
+
+            # 3. Start DHCP/DNS sinkhole on Output IF with upstream DNS bound to wg0
+            start_bridge_dhcp_dns(output_if, upstream_iface='wg0', modules=modules, allow_upstream_dns=True)
+            apply_dns_sinkhole_redirect(output_if, enabled=dns_filtering_active)
+
+            # 4. Route workstation transit packets into wg0 via routing table 51820
+            _run_cmd(['ip', 'route', 'add', 'default', 'dev', 'wg0', 'table', WG_ROUTING_TABLE])
+            _run_cmd(['ip', 'rule', 'add', 'iif', output_if, 'table', WG_ROUTING_TABLE, 'priority', '100'])
+
+            if kill_switch:
+                _run_cmd([
+                    'ip', 'route', 'add', 'blackhole', 'default',
+                    'metric', '1000', 'table', WG_ROUTING_TABLE
+                ])
+
+            # 5. Enable IPv4 forwarding, clamp TCP MSS to wg0 PMTU, and enforce firewall rules
+            _run_cmd(['sysctl', '-qw', 'net.ipv4.ip_forward=1'])
+            _run_cmd([
+                'iptables', '-t', 'mangle', '-A', 'FORWARD',
+                '-o', 'wg0', '-p', 'tcp', '--tcp-flags', 'SYN,RST', 'SYN',
+                '-j', 'TCPMSS', '--clamp-mss-to-pmtu'
+            ])
+            _run_cmd(['iptables', '-A', 'FORWARD', '-i', output_if, '-o', 'wg0', '-j', 'ACCEPT'])
+            _run_cmd([
+                'iptables', '-A', 'FORWARD', '-i', 'wg0', '-o', output_if,
+                '-m', 'conntrack', '--ctstate', 'RELATED,ESTABLISHED', '-j', 'ACCEPT'
+            ])
+
+            if kill_switch:
+                _run_cmd(['iptables', '-A', 'FORWARD', '-i', output_if, '-o', input_if, '-j', 'DROP'])
+                _run_cmd(['iptables', '-A', 'FORWARD', '-i', output_if, '-j', 'DROP'])
+
+            _run_cmd(['iptables', '-t', 'nat', '-A', 'POSTROUTING', '-o', 'wg0', '-j', 'MASQUERADE'])
+
+        except (subprocess.CalledProcessError, RuntimeError) as exc:
+            err_detail = exc.stderr.strip() if getattr(exc, 'stderr', None) else str(exc)
+            logger.error('Failed to establish WireGuard tunnel: %s', err_detail)
+            teardown_wireguard()
+            flush_bridge_forwarding(output_if, preserve_output_lan=True)
+            if kill_switch and input_if and output_if:
+                _run_cmd(['iptables', '-A', 'FORWARD', '-i', output_if, '-j', 'DROP'], check=False)
+            return {'status': 'error', 'message': f'Failed to bring up WireGuard tunnel: {err_detail}'}
+        finally:
+            if os.path.exists(key_path):
+                os.remove(key_path)
+
+        logger.info(
+            'WireGuard tunnel wg0 established to %s (kill_switch=%s, ad_blocking=%s).',
+            endpoint, kill_switch, modules.get('ad_blocking')
+        )
+        return {'status': 'ok', 'mode': mode, 'endpoint': endpoint}
+
+    return {'status': 'error', 'message': f'Unsupported routing mode: {mode}'}
+
+
+# ==============================================================================
+# 7. Unix Domain Socket IPC Server
+# ==============================================================================
+
 class DaemonRequestHandler(socketserver.StreamRequestHandler):
-    """Handle newline-delimited JSON RPC requests arriving over the Unix Domain Socket."""
+    """Process single-line JSON-RPC commands received over the Unix Domain Socket."""
 
     def handle(self) -> None:
         raw_line = self.rfile.readline(8192)
@@ -854,14 +811,8 @@ class DaemonRequestHandler(socketserver.StreamRequestHandler):
                 response = factory_reset_system()
             elif action == 'update_adblock_list':
                 response = update_adblock_blocklist()
-            elif action == 'get_adblock_stats':
-                response = {'status': 'ok', **get_adblock_stats()}
             elif action == 'get_vpn_stats':
-                tunnel_ip = params.get('tunnel_ip', '')
-                if not isinstance(tunnel_ip, str):
-                    response = {'status': 'error', 'message': 'tunnel_ip must be a string.'}
-                else:
-                    response = get_vpn_tunnel_stats(tunnel_ip)
+                response = get_vpn_tunnel_stats()
             else:
                 response = {'status': 'error', 'message': f'Unsupported daemon action: {action}'}
 
@@ -876,7 +827,7 @@ class DaemonRequestHandler(socketserver.StreamRequestHandler):
 
 
 class ThreadedUnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
-    """Multi-threaded Unix Domain Socket server."""
+    """Multi-threaded Unix Domain Socket server for concurrent web UI requests."""
     daemon_threads = True
 
 
@@ -901,6 +852,7 @@ def main() -> None:
     signal.signal(signal.SIGTERM, shutdown_handler)
     signal.signal(signal.SIGINT, shutdown_handler)
 
+    # Restore saved bridge routing and interface state automatically on boot
     if os.path.exists(BRIDGE_CONFIG_PATH):
         try:
             with open(BRIDGE_CONFIG_PATH, 'r', encoding='utf-8') as cfg_f:

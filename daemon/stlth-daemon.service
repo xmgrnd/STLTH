@@ -1,3 +1,7 @@
+# Systemd unit definition for the STLTH privileged networking daemon.
+# Runs as root:stlth to manage kernel routing, WireGuard, and dnsmasq while exposing
+# an IPC Unix Domain Socket (/run/stlth/daemon.sock) accessible to the web frontend.
+
 [Unit]
 Description=STLTH Network Bridge Privileged System Daemon
 After=network-online.target
@@ -11,6 +15,7 @@ RuntimeDirectory=stlth
 RuntimeDirectoryMode=0750
 StateDirectory=stlth
 StateDirectoryMode=0700
+Environment=STLTH_BRIDGE_CONFIG=/home/xmgrnd/repos/STLTH/front_end/instance/bridge_config.json
 ExecStart=/usr/bin/python3 /opt/stlth/daemon/stlth_daemon.py
 Restart=on-failure
 RestartSec=2
