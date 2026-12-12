@@ -57,12 +57,7 @@
                 }"
                 @click="selectNode('vpn')"
                 aria-label="Select VPN Server node">
-                <svg class="node-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect>
-                    <rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect>
-                    <line x1="6" y1="6" x2="6.01" y2="6"></line>
-                    <line x1="6" y1="18" x2="6.01" y2="18"></line>
-                </svg>
+                <img src="{{ url_for('static', filename='img/vpn-server.svg') }}" alt="" class="node-svg" aria-hidden="true">
                 <span class="node-caption">VPN Server</span>
                 <span class="node-badge" x-text="formatVpnBadge()"></span>
             </button>
@@ -80,11 +75,7 @@
                 :class="{ 'is-selected': selectedNode === 'input' }"
                 @click="selectNode('input')"
                 aria-label="Select Input Interface node">
-                <svg class="node-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <rect x="3" y="4" width="18" height="14" rx="2"></rect>
-                    <path d="M8 21h8"></path>
-                    <path d="M12 18v3"></path>
-                </svg>
+                <img src="{{ url_for('static', filename='img/input-if.svg') }}" alt="" class="node-svg" aria-hidden="true">
                 <span class="node-caption">Input IF</span>
                 <span class="node-badge" x-text="savedConfig.input_if.interface || 'Unassigned'"></span>
             </button>
@@ -102,12 +93,7 @@
                 :class="{ 'is-selected': selectedNode === 'bridge' }"
                 @click="selectNode('bridge')"
                 aria-label="Select Network Bridge node">
-                <svg class="node-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <circle cx="12" cy="12" r="3"></circle>
-                    <path d="M12 3v6"></path>
-                    <path d="M3 12h6"></path>
-                    <path d="M15 12h6"></path>
-                </svg>
+                <img src="{{ url_for('static', filename='img/bridge.svg') }}" alt="" class="node-svg" aria-hidden="true">
                 <span class="node-caption">STLTH Bridge</span>
                 <span class="node-badge" x-text="formatRoutingMode(savedConfig.routing_mode)"></span>
             </button>
@@ -125,11 +111,7 @@
                 :class="{ 'is-selected': selectedNode === 'output' }"
                 @click="selectNode('output')"
                 aria-label="Select Output Interface node">
-                <svg class="node-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
-                    <line x1="8" y1="21" x2="16" y2="21"></line>
-                    <line x1="12" y1="17" x2="12" y2="21"></line>
-                </svg>
+                <img src="{{ url_for('static', filename='img/output-if.svg') }}" alt="" class="node-svg" aria-hidden="true">
                 <span class="node-caption">Output IF</span>
                 <span class="node-badge" x-text="savedConfig.output_if.interface || 'Unassigned'"></span>
             </button>
