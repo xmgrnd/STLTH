@@ -398,12 +398,12 @@ def update_config():
                 }), 400
             config[section]['interface'] = value
 
-            if config.get('routing_mode') != 'no_connection':
-                if value == '':
-                    config['routing_mode'] = 'no_connection'
-                ok, err_msg, status_code = apply_routing_via_daemon(config)
-                if not ok:
-                    return jsonify({'status': 'error', 'message': err_msg}), status_code
+            if value == '' and config.get('routing_mode') != 'no_connection':
+                config['routing_mode'] = 'no_connection'
+
+            ok, err_msg, status_code = apply_routing_via_daemon(config)
+            if not ok:
+                return jsonify({'status': 'error', 'message': err_msg}), status_code
 
         elif field == 'mac_override':
             assigned_iface = config.get(section, {}).get('interface', '')

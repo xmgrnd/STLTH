@@ -4,6 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}STLTH{% endblock %}</title>
+    <!-- Favicon -->
+    <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='img/favico.ico') }}">
     <!-- Global base stylesheet -->
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
     <!-- Slot for view-specific stylesheets (e.g., dashboard.css) -->
@@ -78,5 +80,5 @@
     <footer>
         <p>&copy; 2026 STLTH Network Bridge v1.0 &bull; Software Engineering Thesis Project by Maciej Wencel</p>
     </footer>
-</body>     
+</body>
 </html>
