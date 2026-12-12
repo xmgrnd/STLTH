@@ -1,5 +1,14 @@
+"""
+STLTH Bridge Dashboard & Configuration API Blueprint.
+
+Renders the interactive network topology view and exposes validated JSON endpoints
+for updating bridge routing modes, interface assignments, MAC overrides, WireGuard
+parameters, DNS ad-blocking rules, and real-time tunnel telemetry.
+"""
+
 import base64
 import copy
+from functools import wraps
 import ipaddress
 import json
 import os
@@ -10,23 +19,30 @@ from flask import Blueprint, current_app, jsonify, redirect, render_template, re
 
 dashboard_bp = Blueprint('dashboard', __name__)
 
+# ==============================================================================
+# 1. Constants, Validation Patterns & Default Configuration
+# ==============================================================================
+
 DAEMON_SOCKET_PATH = '/run/stlth/daemon.sock'
 
-# Regex matching standard IEEE 802 MAC-48 colon-separated hexadecimal format
 MAC_ADDRESS_REGEX = re.compile(r'^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$')
-
-# Regex validating standard RFC 1035 / RFC 1123 domain names
 DOMAIN_REGEX = re.compile(
     r'^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$'
 )
 
-# Allowed packet routing modes on the bridge
 ALLOWED_ROUTING_MODES = {'no_connection', 'passthrough', 'vpn_tunnel'}
+ALLOWED_VPN_FIELDS = {
+    'server_pubkey',
+    'server_ip',
+    'server_port',
+    'tunnel_ip',
+    'private_key',
+    'allowed_ips'
+}
 
-# In-memory previous byte sample used to calculate instantaneous Mbps throughput
+# Previous byte counter sample used to compute instantaneous Mbps throughput
 _LAST_VPN_SAMPLE = None
 
-# Default bridge configuration structure created on first access
 DEFAULT_BRIDGE_CONFIG = {
     'routing_mode': 'no_connection',
     'input_if': {
@@ -54,8 +70,22 @@ DEFAULT_BRIDGE_CONFIG = {
 }
 
 
+# ==============================================================================
+# 2. Daemon IPC & Configuration Persistence Helpers
+# ==============================================================================
+
+def api_login_required(view_func):
+    """Return a 401 JSON redirect payload if an API endpoint is called without a valid session."""
+    @wraps(view_func)
+    def wrapped(*args, **kwargs):
+        if not session.get('is_authenticated'):
+            return jsonify({'status': 'unauthorized', 'redirect': url_for('auth.login')}), 401
+        return view_func(*args, **kwargs)
+    return wrapped
+
+
 def send_daemon_command(action: str, params: dict = None) -> dict:
-    """Send a JSON command to the privileged system daemon via Unix Domain Socket."""
+    """Send a newline-delimited JSON-RPC command to stlth-daemon over its Unix socket."""
     payload = {'action': action, 'params': params or {}}
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.settimeout(5.0)
@@ -77,7 +107,7 @@ def send_daemon_command(action: str, params: dict = None) -> dict:
 
 def apply_routing_via_daemon(config: dict) -> tuple:
     """
-    Instruct the privileged daemon to apply the current routing configuration.
+    Request stlth-daemon to apply the provided bridge configuration.
     Returns (success: bool, error_message: str, http_status: int).
     """
     try:
@@ -91,25 +121,32 @@ def apply_routing_via_daemon(config: dict) -> tuple:
     return True, '', 200
 
 
+def _reapply_vpn_if_active(config: dict) -> tuple:
+    """Re-apply daemon routing only if the bridge is currently running in vpn_tunnel mode."""
+    if config.get('routing_mode') == 'vpn_tunnel':
+        return apply_routing_via_daemon(config)
+    return True, '', 200
+
+
 def get_available_interfaces() -> list:
-    """Fetch available network interfaces from the privileged daemon."""
+    """Query manageable network interface names from stlth-daemon."""
     try:
         resp = send_daemon_command('get_interfaces')
         if resp.get('status') == 'ok':
             return [item['name'] for item in resp.get('interfaces', [])]
     except OSError as exc:
-        current_app.logger.warning('Daemon socket unavailable (%s); falling back to dummy interfaces.', exc)
+        current_app.logger.warning('Daemon socket unavailable (%s); using fallback interface list.', exc)
     return ['eth0', 'eth1', 'eth2', 'wlan0']
 
 
 def get_bridge_config_path() -> str:
-    """Return the absolute path to the bridge configuration JSON file inside instance/."""
+    """Return the absolute path to bridge_config.json inside Flask's instance folder."""
     os.makedirs(current_app.instance_path, exist_ok=True)
     return os.path.join(current_app.instance_path, 'bridge_config.json')
 
 
 def write_json_atomic(filepath: str, data: dict) -> None:
-    """Atomically write JSON data to disk to prevent corruption on unexpected power loss."""
+    """Atomically write JSON data to disk with 0600 permissions to prevent partial writes."""
     directory = os.path.dirname(filepath)
     fd, temp_path = tempfile.mkstemp(dir=directory, prefix='.bridge_cfg_', suffix='.tmp')
     try:
@@ -126,7 +163,7 @@ def write_json_atomic(filepath: str, data: dict) -> None:
 
 
 def load_or_create_bridge_config() -> dict:
-    """Load bridge_config.json or initialize it with defaults if it does not exist yet."""
+    """Load bridge_config.json from disk, backfilling any missing default schema keys."""
     config_path = get_bridge_config_path()
     if not os.path.exists(config_path):
         default_data = copy.deepcopy(DEFAULT_BRIDGE_CONFIG)
@@ -153,19 +190,22 @@ def load_or_create_bridge_config() -> dict:
     return loaded
 
 
+# ==============================================================================
+# 3. Input & WireGuard Payload Validators
+# ==============================================================================
+
 def is_valid_wg_key(value: str) -> bool:
     """Validate a 44-character Base64-encoded 32-byte Curve25519 WireGuard key."""
     if not isinstance(value, str) or len(value) != 44:
         return False
     try:
-        decoded = base64.b64decode(value, validate=True)
-        return len(decoded) == 32
+        return len(base64.b64decode(value, validate=True)) == 32
     except Exception:
         return False
 
 
 def is_valid_host_or_ip(value: str) -> bool:
-    """Validate an IPv4/IPv6 address or RFC 1123 hostname."""
+    """Validate an IPv4/IPv6 address or RFC 1123 domain name."""
     try:
         ipaddress.ip_address(value)
         return True
@@ -185,7 +225,7 @@ def is_valid_cidr_interface(value: str) -> bool:
 
 
 def is_valid_allowed_ips(value: str) -> bool:
-    """Validate a comma-separated list of IPv4/IPv6 CIDR networks."""
+    """Validate a comma-separated list of IPv4/IPv6 CIDR prefixes."""
     parts = [item.strip() for item in value.split(',') if item.strip()]
     if not parts:
         return False
@@ -198,10 +238,7 @@ def is_valid_allowed_ips(value: str) -> bool:
 
 
 def parse_server_info_json(raw_text: str) -> dict:
-    """
-    Parse wg0_server_info.json produced by vpn_autoconfig.sh.
-    Strips optional trailing commas for backward compatibility with older script output.
-    """
+    """Parse and validate server parameters from wg0_server_info.json."""
     sanitized = re.sub(r',\s*([}\]])', r'\1', raw_text.strip())
     data = json.loads(sanitized)
     if not isinstance(data, dict):
@@ -213,13 +250,10 @@ def parse_server_info_json(raw_text: str) -> dict:
 
     if not server_pubkey or not server_address or not listen_port:
         raise ValueError('Missing required keys: server_public_key, server_address, or listen_port.')
-
     if not is_valid_wg_key(server_pubkey):
         raise ValueError('Invalid WireGuard server_public_key in JSON file.')
-
     if not is_valid_host_or_ip(server_address):
         raise ValueError('Invalid server_address in JSON file.')
-
     if not listen_port.isdigit() or not (1 <= int(listen_port) <= 65535):
         raise ValueError('Invalid listen_port in JSON file (must be 1-65535).')
 
@@ -230,28 +264,28 @@ def parse_server_info_json(raw_text: str) -> dict:
     }
 
 
+# ==============================================================================
+# 4. Dashboard View & REST API Endpoints
+# ==============================================================================
+
 @dashboard_bp.route('/')
 def index():
+    """Render the main topology dashboard view."""
     if not session.get('is_authenticated'):
         return redirect(url_for('auth.login'))
 
-    bridge_config = load_or_create_bridge_config()
-    available_interfaces = get_available_interfaces()
-
     return render_template(
         'dashboard.html',
-        bridge_config=bridge_config,
-        available_interfaces=available_interfaces
+        bridge_config=load_or_create_bridge_config(),
+        available_interfaces=get_available_interfaces()
     )
 
 
 @dashboard_bp.route('/api/stats', methods=['GET'])
+@api_login_required
 def get_network_stats():
-    """Return real-time Download (Mbps), Upload (Mbps), and Packet Loss (%) for VPN Tunnel mode."""
+    """Return instantaneous Download (Mbps), Upload (Mbps), and Packet Loss (%) for wg0."""
     global _LAST_VPN_SAMPLE
-
-    if not session.get('is_authenticated'):
-        return jsonify({'status': 'unauthorized', 'redirect': url_for('auth.login')}), 401
 
     config = load_or_create_bridge_config()
     routing_mode = config.get('routing_mode', 'no_connection')
@@ -265,9 +299,8 @@ def get_network_stats():
             'message': 'Connection statistics are available only in VPN Tunnel mode.'
         }), 200
 
-    tunnel_ip = config.get('vpn', {}).get('tunnel_ip', '')
     try:
-        daemon_resp = send_daemon_command('get_vpn_stats', {'tunnel_ip': tunnel_ip})
+        daemon_resp = send_daemon_command('get_vpn_stats')
     except OSError as exc:
         _LAST_VPN_SAMPLE = None
         return jsonify({
@@ -298,16 +331,10 @@ def get_network_stats():
     if _LAST_VPN_SAMPLE is not None:
         dt = now_ts - _LAST_VPN_SAMPLE['timestamp']
         if dt > 0.05 and rx_bytes >= _LAST_VPN_SAMPLE['rx_bytes'] and tx_bytes >= _LAST_VPN_SAMPLE['tx_bytes']:
-            delta_rx = rx_bytes - _LAST_VPN_SAMPLE['rx_bytes']
-            delta_tx = tx_bytes - _LAST_VPN_SAMPLE['tx_bytes']
-            download_mbps = round((delta_rx * 8.0) / (dt * 1_000_000.0), 2)
-            upload_mbps = round((delta_tx * 8.0) / (dt * 1_000_000.0), 2)
+            download_mbps = round(((rx_bytes - _LAST_VPN_SAMPLE['rx_bytes']) * 8.0) / (dt * 1_000_000.0), 2)
+            upload_mbps = round(((tx_bytes - _LAST_VPN_SAMPLE['tx_bytes']) * 8.0) / (dt * 1_000_000.0), 2)
 
-    _LAST_VPN_SAMPLE = {
-        'timestamp': now_ts,
-        'rx_bytes': rx_bytes,
-        'tx_bytes': tx_bytes
-    }
+    _LAST_VPN_SAMPLE = {'timestamp': now_ts, 'rx_bytes': rx_bytes, 'tx_bytes': tx_bytes}
 
     return jsonify({
         'status': 'ok',
@@ -320,11 +347,10 @@ def get_network_stats():
 
 
 @dashboard_bp.route('/api/config', methods=['POST'])
+@api_login_required
 def update_config():
+    """Validate and apply a single configuration change across bridge, interface, or VPN sections."""
     global _LAST_VPN_SAMPLE
-
-    if not session.get('is_authenticated'):
-        return jsonify({'status': 'unauthorized', 'redirect': url_for('auth.login')}), 401
 
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
@@ -344,42 +370,30 @@ def update_config():
             config['routing_mode'] = value.strip()
             _LAST_VPN_SAMPLE = None
 
-            ok, err_msg, status_code = apply_routing_via_daemon(config)
-            if not ok:
-                return jsonify({'status': 'error', 'message': err_msg}), status_code
-
         elif field in ('kill_switch', 'ad_blocking'):
             if not isinstance(value, bool):
                 return jsonify({'status': 'error', 'message': 'Toggle value must be a boolean.'}), 400
             config['modules'][field] = value
 
-            ok, err_msg, status_code = apply_routing_via_daemon(config)
-            if not ok:
-                return jsonify({'status': 'error', 'message': err_msg}), status_code
-
         elif field == 'blocked_domains':
             if not isinstance(value, str):
                 return jsonify({'status': 'error', 'message': 'Blocked domains must be a comma-separated string.'}), 400
 
-            raw_items = [item.strip().lower() for item in value.split(',') if item.strip()]
             validated_domains = []
-            for domain in raw_items:
+            for domain in (item.strip().lower() for item in value.split(',') if item.strip()):
                 if not DOMAIN_REGEX.match(domain):
-                    return jsonify({
-                        'status': 'error',
-                        'message': f'Invalid domain format: {domain}'
-                    }), 400
+                    return jsonify({'status': 'error', 'message': f'Invalid domain format: {domain}'}), 400
                 if domain not in validated_domains:
                     validated_domains.append(domain)
 
             config['modules']['blocked_domains'] = validated_domains
 
-            ok, err_msg, status_code = apply_routing_via_daemon(config)
-            if not ok:
-                return jsonify({'status': 'error', 'message': err_msg}), status_code
-
         else:
             return jsonify({'status': 'error', 'message': 'Unknown bridge configuration field.'}), 400
+
+        ok, err_msg, status_code = apply_routing_via_daemon(config)
+        if not ok:
+            return jsonify({'status': 'error', 'message': err_msg}), status_code
 
     elif section in ('input_if', 'output_if'):
         if not isinstance(value, str):
@@ -396,8 +410,8 @@ def update_config():
                     'status': 'error',
                     'message': 'Interface is already assigned to the opposite bridge port.'
                 }), 400
-            config[section]['interface'] = value
 
+            config[section]['interface'] = value
             if value == '' and config.get('routing_mode') != 'no_connection':
                 config['routing_mode'] = 'no_connection'
 
@@ -420,15 +434,9 @@ def update_config():
                 }), 400
 
             try:
-                daemon_resp = send_daemon_command(
-                    'set_mac',
-                    {'interface': assigned_iface, 'mac': value.lower()}
-                )
+                daemon_resp = send_daemon_command('set_mac', {'interface': assigned_iface, 'mac': value.lower()})
             except OSError as exc:
-                return jsonify({
-                    'status': 'error',
-                    'message': f'System daemon unreachable: {exc}'
-                }), 503
+                return jsonify({'status': 'error', 'message': f'System daemon unreachable: {exc}'}), 503
 
             if daemon_resp.get('status') != 'ok':
                 return jsonify({
@@ -446,30 +454,17 @@ def update_config():
             return jsonify({'status': 'error', 'message': 'Field value must be a string.'}), 400
 
         value = value.strip()
-        allowed_vpn_fields = {
-            'server_pubkey',
-            'server_ip',
-            'server_port',
-            'tunnel_ip',
-            'private_key',
-            'allowed_ips'
-        }
-        if field not in allowed_vpn_fields:
+        if field not in ALLOWED_VPN_FIELDS:
             return jsonify({'status': 'error', 'message': 'Unknown VPN configuration field.'}), 400
 
         if field == 'server_pubkey' and value != '' and not is_valid_wg_key(value):
             return jsonify({'status': 'error', 'message': 'Invalid WireGuard public key (expected 44-char Base64).'}), 400
-
         if field == 'server_ip' and value != '' and not is_valid_host_or_ip(value):
             return jsonify({'status': 'error', 'message': 'Invalid server IPv4/IPv6 address or hostname.'}), 400
-
-        if field == 'server_port' and value != '':
-            if not value.isdigit() or not (1 <= int(value) <= 65535):
-                return jsonify({'status': 'error', 'message': 'Port must be between 1 and 65535.'}), 400
-
+        if field == 'server_port' and value != '' and (not value.isdigit() or not (1 <= int(value) <= 65535)):
+            return jsonify({'status': 'error', 'message': 'Port must be between 1 and 65535.'}), 400
         if field == 'tunnel_ip' and value != '' and not is_valid_cidr_interface(value):
             return jsonify({'status': 'error', 'message': 'Invalid tunnel IPv4 CIDR (e.g. 10.0.0.254/30).'}), 400
-
         if field == 'allowed_ips' and value != '':
             if not is_valid_allowed_ips(value):
                 return jsonify({'status': 'error', 'message': 'Invalid AllowedIPs CIDR list (e.g. 0.0.0.0/0).'}), 400
@@ -493,10 +488,9 @@ def update_config():
         else:
             config['vpn'][field] = value
 
-        if config.get('routing_mode') == 'vpn_tunnel':
-            ok, err_msg, status_code = apply_routing_via_daemon(config)
-            if not ok:
-                return jsonify({'status': 'error', 'message': err_msg}), status_code
+        ok, err_msg, status_code = _reapply_vpn_if_active(config)
+        if not ok:
+            return jsonify({'status': 'error', 'message': err_msg}), status_code
 
     else:
         return jsonify({'status': 'error', 'message': 'Unsupported configuration section.'}), 400
@@ -506,11 +500,9 @@ def update_config():
 
 
 @dashboard_bp.route('/api/modules/update-adblock', methods=['POST'])
+@api_login_required
 def update_adblock_list():
-    """Download the latest community ad-blocking hosts list and reload dnsmasq sinkhole."""
-    if not session.get('is_authenticated'):
-        return jsonify({'status': 'unauthorized', 'redirect': url_for('auth.login')}), 401
-
+    """Fetch the latest community ad-blocking hosts list and reload dnsmasq if active."""
     try:
         daemon_resp = send_daemon_command('update_adblock_list')
     except OSError as exc:
@@ -528,32 +520,27 @@ def update_adblock_list():
         if not ok:
             return jsonify({'status': 'error', 'message': err_msg}), status_code
 
-    rules_count = daemon_resp.get('rules_count', 0)
     return jsonify({
         'status': 'ok',
-        'message': f'Ad-blocking list updated ({rules_count} domains loaded).'
+        'message': f"Ad-blocking list updated ({daemon_resp.get('rules_count', 0)} domains loaded)."
     }), 200
 
 
 @dashboard_bp.route('/api/vpn/import', methods=['POST'])
+@api_login_required
 def import_vpn_server_info():
     """Import server_public_key, server_address, and listen_port from wg0_server_info.json."""
-    if not session.get('is_authenticated'):
-        return jsonify({'status': 'unauthorized', 'redirect': url_for('auth.login')}), 401
-
-    raw_content = ''
     if 'file' in request.files:
         uploaded = request.files['file']
         if uploaded.filename == '':
             return jsonify({'status': 'error', 'message': 'No file selected.'}), 400
-        raw_bytes = uploaded.read(16384)
         try:
-            raw_content = raw_bytes.decode('utf-8')
+            raw_content = uploaded.read(16384).decode('utf-8')
         except UnicodeDecodeError:
             return jsonify({'status': 'error', 'message': 'Uploaded file must be UTF-8 encoded JSON.'}), 400
     else:
         body = request.get_json(silent=True)
-        if isinstance(body, dict) and 'raw_json' in body and isinstance(body['raw_json'], str):
+        if isinstance(body, dict) and isinstance(body.get('raw_json'), str):
             raw_content = body['raw_json']
         elif isinstance(body, dict):
             raw_content = json.dumps(body)
@@ -568,13 +555,11 @@ def import_vpn_server_info():
     config = load_or_create_bridge_config()
     config['vpn'].update(parsed_vpn)
 
-    if config.get('routing_mode') == 'vpn_tunnel':
-        ok, err_msg, status_code = apply_routing_via_daemon(config)
-        if not ok:
-            return jsonify({'status': 'error', 'message': err_msg}), status_code
+    ok, err_msg, status_code = _reapply_vpn_if_active(config)
+    if not ok:
+        return jsonify({'status': 'error', 'message': err_msg}), status_code
 
     write_json_atomic(get_bridge_config_path(), config)
-
     return jsonify({
         'status': 'ok',
         'message': 'Imported VPS WireGuard configuration from JSON.',
@@ -583,11 +568,9 @@ def import_vpn_server_info():
 
 
 @dashboard_bp.route('/api/vpn/generate-keys', methods=['POST'])
+@api_login_required
 def generate_vpn_keys():
-    """Request a newly generated Curve25519 keypair from the privileged daemon."""
-    if not session.get('is_authenticated'):
-        return jsonify({'status': 'unauthorized', 'redirect': url_for('auth.login')}), 401
-
+    """Generate a new Curve25519 keypair via stlth-daemon and persist it to bridge_config.json."""
     try:
         daemon_resp = send_daemon_command('generate_wg_keys')
     except OSError as exc:
@@ -600,13 +583,11 @@ def generate_vpn_keys():
     config['vpn']['private_key'] = daemon_resp['private_key']
     config['vpn']['client_pubkey'] = daemon_resp['public_key']
 
-    if config.get('routing_mode') == 'vpn_tunnel':
-        ok, err_msg, status_code = apply_routing_via_daemon(config)
-        if not ok:
-            return jsonify({'status': 'error', 'message': err_msg}), status_code
+    ok, err_msg, status_code = _reapply_vpn_if_active(config)
+    if not ok:
+        return jsonify({'status': 'error', 'message': err_msg}), status_code
 
     write_json_atomic(get_bridge_config_path(), config)
-
     return jsonify({
         'status': 'ok',
         'message': 'Generated new WireGuard client keypair.',
