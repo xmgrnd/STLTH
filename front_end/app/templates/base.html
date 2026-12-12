@@ -4,25 +4,19 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}STLTH{% endblock %}</title>
-    <!-- Favicon -->
     <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='img/favico.ico') }}">
-    <!-- Global base stylesheet -->
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
-    <!-- Slot for view-specific stylesheets (e.g., dashboard.css) -->
     {% block head %}{% endblock %}
-    <!-- Local Alpine.js bundle for offline operation -->
     <script defer src="{{ url_for('static', filename='js/alpine.min.js') }}"></script>
 </head>
 <body>
-    <!-- Render top Hero navigation bar only for authenticated sessions -->
+    <!-- Navigation Bar -->
     {% if session.get('is_authenticated') %}
     <header class="hero-bar" x-data="{ confirmResetOpen: false }" @keydown.escape.window="confirmResetOpen = false">
-        <!-- Logo -->
         <a href="{{ url_for('dashboard.index') }}" class="hero-logo-link" title="Go to Dashboard">
             <img src="{{ url_for('static', filename='img/logo.png') }}" alt="STLTH Logo" class="hero-logo">
         </a>
 
-        <!-- Action buttons: Change Password, Reset Settings, Logout -->
         <nav class="hero-actions" aria-label="Primary navigation">
             <a href="{{ url_for('auth.change_password') }}" class="button button-nav button-secondary">
                 <img src="{{ url_for('static', filename='img/lock.svg') }}" alt="Change Password">
@@ -42,7 +36,7 @@
             </form>
         </nav>
 
-        <!-- Confirmation Modal for Factory Reset -->
+        <!-- Factory Reset Confirmation Modal -->
         <div
             class="modal-backdrop"
             role="dialog"
@@ -71,12 +65,12 @@
     </header>
     {% endif %}
 
-    <!-- Main view container -->
+    <!-- Main View Content -->
     <main class="{% if session.get('is_authenticated') %}main-dashboard{% else %}main-centered{% endif %}">
         {% block content %}{% endblock %}
     </main>
 
-    <!-- Bottom sticky footer -->
+    <!-- Footer -->
     <footer>
         <p>&copy; 2026 STLTH Network Bridge v1.0 &bull; Software Engineering Thesis Project by Maciej Wencel</p>
     </footer>

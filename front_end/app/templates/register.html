@@ -3,6 +3,7 @@
 {% block title %}STLTH://Register{% endblock %}
 
 {% block content %}
+<!-- Initial Password Setup Form -->
 <div class="register-container">
     <img src="{{ url_for('static', filename='img/logo.png') }}" alt="STLTH logo" class="logo">
 
@@ -19,77 +20,74 @@
         </div>
 
         {% if error %}
-            <div class="error-message" role="alert">
-                {{ error }}
-            </div>
+            <div class="error-message" role="alert">{{ error }}</div>
         {% endif %}
 
-        <!-- Registration form with reactive key icon color and hold-to-reveal password state -->
         <form method="POST" action="{{ url_for('auth.register') }}" class="register-form">
             <div class="form-group" x-data="{ show: false, val: '', focused: false }">
-                <!-- Key icon switches from gray to black when input is focused or populated -->
-                <img 
-                    src="{{ url_for('static', filename='img/key.svg') }}" 
-                    alt="Key" 
+                <img
+                    src="{{ url_for('static', filename='img/key.svg') }}"
+                    alt="Key"
                     class="input-icon"
                     :class="{ 'icon-active': focused || val.length > 0 }">
-                <input 
-                    :type="show ? 'text' : 'password'" 
-                    id="password" 
-                    name="password" 
-                    class="form-input" 
+                <input
+                    :type="show ? 'text' : 'password'"
+                    id="password"
+                    name="password"
+                    class="form-input"
                     placeholder="New password"
                     aria-label="New password"
+                    autocomplete="new-password"
                     minlength="8"
                     pattern="(?=.*[A-Z])(?=.*[^a-zA-Z0-9]).{8,}"
-                    title="Password must be at least 8 characters long and include uppercase letter and a special character."
+                    title="Password must be at least 8 characters long and include an uppercase letter and a special character."
                     x-model="val"
                     @focus="focused = true"
                     @blur="focused = false"
-                    required 
+                    required
                     autofocus>
-                <input 
-                    type="checkbox" 
-                    class="show-pass-checkbox" 
+                <input
+                    type="checkbox"
+                    class="show-pass-checkbox"
                     aria-label="Hold to show password"
                     :checked="show"
-                    @mousedown="show = true" 
-                    @mouseup="show = false" 
+                    @mousedown="show = true"
+                    @mouseup="show = false"
                     @mouseleave="show = false"
-                    @touchstart.passive="show = true" 
+                    @touchstart.passive="show = true"
                     @touchend.passive="show = false"
                     @click.prevent>
             </div>
 
             <div class="form-group" x-data="{ show: false, val: '', focused: false }">
-                <!-- Key icon switches from gray to black when input is focused or populated -->
-                <img 
-                    src="{{ url_for('static', filename='img/key.svg') }}" 
-                    alt="Key" 
+                <img
+                    src="{{ url_for('static', filename='img/key.svg') }}"
+                    alt="Key"
                     class="input-icon"
                     :class="{ 'icon-active': focused || val.length > 0 }">
-                <input 
-                    :type="show ? 'text' : 'password'" 
-                    id="confirm_password" 
-                    name="confirm_password" 
-                    class="form-input" 
+                <input
+                    :type="show ? 'text' : 'password'"
+                    id="confirm_password"
+                    name="confirm_password"
+                    class="form-input"
                     placeholder="Confirm password"
                     aria-label="Confirm password"
+                    autocomplete="new-password"
                     minlength="8"
                     pattern="(?=.*[A-Z])(?=.*[^a-zA-Z0-9]).{8,}"
                     x-model="val"
                     @focus="focused = true"
                     @blur="focused = false"
                     required>
-                <input 
-                    type="checkbox" 
-                    class="show-pass-checkbox" 
-                    aria-label="Hold to show password"
+                <input
+                    type="checkbox"
+                    class="show-pass-checkbox"
+                    aria-label="Hold to show confirm password"
                     :checked="show"
-                    @mousedown="show = true" 
-                    @mouseup="show = false" 
+                    @mousedown="show = true"
+                    @mouseup="show = false"
                     @mouseleave="show = false"
-                    @touchstart.passive="show = true" 
+                    @touchstart.passive="show = true"
                     @touchend.passive="show = false"
                     @click.prevent>
             </div>

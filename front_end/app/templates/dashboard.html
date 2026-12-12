@@ -7,14 +7,13 @@
 {% endblock %}
 
 {% block content %}
-<!-- Safely pass initial JSON configuration and daemon interface list to Alpine.js -->
 <script id="bridge-initial-data" type="application/json">
 {{ {'config': bridge_config, 'interfaces': available_interfaces} | tojson }}
 </script>
 
 <div class="dashboard-container dashboard-grid" x-data="dashboardController()" x-init="initStatsPolling()">
 
-    <!-- Full-Width Top Bar: Real-Time VPN Tunnel Network Statistics -->
+    <!-- Telemetry Bar -->
     <section
         class="dashboard-card dashboard-top-card stats-bar"
         :class="{ 'is-inactive': savedConfig.routing_mode !== 'vpn_tunnel' }"
@@ -44,10 +43,9 @@
         </template>
     </section>
 
-    <!-- Bottom-Left Tall Container: Centered Interactive Network Topology -->
+    <!-- Network Topology -->
     <section class="dashboard-card dashboard-main-card topology-card" aria-label="Network topology">
         <div class="topology-canvas">
-            <!-- Top Node: VPN Server / WireGuard Endpoint -->
             <button
                 type="button"
                 class="topology-node node-top"
@@ -62,13 +60,11 @@
                 <span class="node-badge" x-text="formatVpnBadge()"></span>
             </button>
 
-            <!-- Vertical Connector Link between VPN Server and Bridge -->
             <div
                 class="topology-link link-vertical"
                 :class="{ 'is-link-active': savedConfig.routing_mode === 'vpn_tunnel' }"
                 aria-hidden="true"></div>
 
-            <!-- Left Node: Ingress Network Interface (WAN Source) -->
             <button
                 type="button"
                 class="topology-node node-left"
@@ -80,13 +76,11 @@
                 <span class="node-badge" x-text="savedConfig.input_if.interface || 'Unassigned'"></span>
             </button>
 
-            <!-- Horizontal Connector Link between Input Interface and Bridge -->
             <div
                 class="topology-link link-horizontal link-left"
                 :class="{ 'is-link-active': savedConfig.routing_mode !== 'no_connection' && savedConfig.input_if.interface }"
                 aria-hidden="true"></div>
 
-            <!-- Center Node: STLTH Network Bridge Core -->
             <button
                 type="button"
                 class="topology-node node-center"
@@ -98,13 +92,11 @@
                 <span class="node-badge" x-text="formatRoutingMode(savedConfig.routing_mode)"></span>
             </button>
 
-            <!-- Horizontal Connector Link between Bridge and Output Interface -->
             <div
                 class="topology-link link-horizontal link-right"
                 :class="{ 'is-link-active': savedConfig.routing_mode !== 'no_connection' && savedConfig.output_if.interface }"
                 aria-hidden="true"></div>
 
-            <!-- Right Node: Egress Network Interface (Target Workstation) -->
             <button
                 type="button"
                 class="topology-node node-right"
@@ -118,23 +110,21 @@
         </div>
     </section>
 
-    <!-- Bottom-Right Tall Container: Dynamic Context Menu -->
+    <!-- Node Options Panel -->
     <section class="dashboard-card dashboard-main-card context-menu-box" aria-label="Context options menu">
         <span class="context-menu-title">Options</span>
 
-        <!-- Status / Validation Banner inside Context Menu -->
         <div class="context-feedback" :class="feedbackType" x-show="feedbackMessage" x-cloak role="status">
             <span x-text="feedbackMessage"></span>
             <button type="button" class="feedback-dismiss" @click="feedbackMessage = ''" aria-label="Dismiss message">&times;</button>
         </div>
 
-        <!-- Default Unselected State -->
         <div class="context-empty-state" x-show="selectedNode === null">
             <p class="context-heading">Context Menu</p>
             <p class="context-subtext">Select any node in the topology diagram to inspect or modify its settings.</p>
         </div>
 
-        <!-- Context Menu 1: Input Interface -->
+        <!-- Input Interface Settings -->
         <div class="context-panel" x-show="selectedNode === 'input'" x-cloak>
             <h3 class="context-panel-title">Input Interface (Source)</h3>
 
@@ -193,7 +183,7 @@
             </div>
         </div>
 
-        <!-- Context Menu 2: Output Interface -->
+        <!-- Output Interface Settings -->
         <div class="context-panel" x-show="selectedNode === 'output'" x-cloak>
             <h3 class="context-panel-title">Output Interface (Workstation)</h3>
 
@@ -252,7 +242,7 @@
             </div>
         </div>
 
-        <!-- Context Menu 3: VPN Server -->
+        <!-- VPN Server Settings -->
         <div class="context-panel" x-show="selectedNode === 'vpn'" x-cloak>
             <h3 class="context-panel-title">VPN Server Tunnel Options</h3>
 
@@ -437,7 +427,7 @@
             </div>
         </div>
 
-        <!-- Context Menu 4: STLTH Bridge Core (Routing Mode, Toggles & Blocked Domains) -->
+        <!-- Bridge Core Settings -->
         <div class="context-panel" x-show="selectedNode === 'bridge'" x-cloak>
             <h3 class="context-panel-title">STLTH Bridge Core Options</h3>
 
@@ -544,7 +534,12 @@
 
 </div>
 
+<!-- Dashboard Client Controller -->
 <script>
+/**
+ * Alpine.js controller managing topology node selection, client-side validation,
+ * real-time VPN throughput polling, and configuration API requests.
+ */
 function dashboardController() {
     const initialRaw = JSON.parse(document.getElementById('bridge-initial-data').textContent);
 
@@ -561,7 +556,6 @@ function dashboardController() {
             uploadMbps: 0.0,
             packetLoss: 0.0
         },
-        statsTimerId: null,
         isFetchingStats: false,
         draft: {
             bridge: {
@@ -586,23 +580,22 @@ function dashboardController() {
             }
         },
 
+        /** Start the 2-second polling loop for WireGuard telemetry. */
         initStatsPolling() {
             const pollLoop = async () => {
                 await this.fetchNetworkStats();
-                this.statsTimerId = setTimeout(pollLoop, 2000);
+                setTimeout(pollLoop, 2000);
             };
             pollLoop();
         },
 
+        /** Fetch current Download, Upload, and Packet Loss metrics from /api/stats. */
         async fetchNetworkStats() {
-            if (this.savedConfig.routing_mode !== 'vpn_tunnel' || this.isFetchingStats) {
-                if (this.savedConfig.routing_mode !== 'vpn_tunnel') {
-                    this.stats.downloadMbps = 0.0;
-                    this.stats.uploadMbps = 0.0;
-                    this.stats.packetLoss = 0.0;
-                }
+            if (this.savedConfig.routing_mode !== 'vpn_tunnel') {
+                this.stats = { downloadMbps: 0.0, uploadMbps: 0.0, packetLoss: 0.0 };
                 return;
             }
+            if (this.isFetchingStats) return;
 
             this.isFetchingStats = true;
             try {
@@ -613,52 +606,49 @@ function dashboardController() {
                     window.location.href = data.redirect;
                     return;
                 }
-
                 if (response.ok && data.available) {
                     this.stats.downloadMbps = Number(data.download_mbps || 0);
                     this.stats.uploadMbps = Number(data.upload_mbps || 0);
                     this.stats.packetLoss = Number(data.packet_loss || 0);
                 }
-            } catch (err) {
-                // Keep previous sample until next polling cycle
+            } catch (_) {
+                // Retain last sample until the next polling interval
             } finally {
                 this.isFetchingStats = false;
             }
         },
 
+        /** Select a topology node and clear any previous status banner. */
         selectNode(node) {
             this.selectedNode = node;
             this.feedbackMessage = '';
         },
 
+        /** Format internal routing_mode identifier into a human-readable label. */
         formatRoutingMode(mode) {
             const labels = {
-                'no_connection': 'No Connection',
-                'passthrough': 'Passthrough',
-                'vpn_tunnel': 'VPN Tunnel'
+                no_connection: 'No Connection',
+                passthrough: 'Passthrough',
+                vpn_tunnel: 'VPN Tunnel'
             };
             return labels[mode] || mode;
         },
 
+        /** Format VPN endpoint badge text for the top topology node. */
         formatVpnBadge() {
-            const ip = this.savedConfig.vpn.server_ip;
-            const port = this.savedConfig.vpn.server_port;
-            if (ip && port) {
-                return `${ip}:${port}`;
-            }
-            return ip || 'Unassigned';
+            const { server_ip: ip, server_port: port } = this.savedConfig.vpn;
+            return ip && port ? `${ip}:${port}` : (ip || 'Unassigned');
         },
 
+        /** Return interfaces not already assigned to the opposite bridge port. */
         availableInterfacesFor(targetRole) {
             const otherRole = targetRole === 'input' ? 'output_if' : 'input_if';
             const otherDraft = this.draft[otherRole].interface;
             const otherSaved = this.savedConfig[otherRole].interface;
-
-            return this.allInterfaces.filter((iface) => {
-                return iface !== otherDraft && iface !== otherSaved;
-            });
+            return this.allInterfaces.filter((iface) => iface !== otherDraft && iface !== otherSaved);
         },
 
+        /** Client-side format validators. */
         isValidMac(value) {
             return /^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/.test(value.trim());
         },
@@ -669,18 +659,15 @@ function dashboardController() {
 
         areDomainsValid(rawValue) {
             const items = rawValue.split(',').map((d) => d.trim().toLowerCase()).filter(Boolean);
-            if (items.length === 0) {
-                return false;
-            }
+            if (items.length === 0) return false;
             const domainRegex = /^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$/;
             return items.every((d) => domainRegex.test(d));
         },
 
+        /** Dirty-state & validity checks controlling inline Apply button visibility. */
         canApplyDomains() {
             const raw = this.draft.bridge.blocked_domains.trim();
-            if (raw === '' || !this.areDomainsValid(raw)) {
-                return false;
-            }
+            if (!raw || !this.areDomainsValid(raw)) return false;
             const normalizedNew = raw.split(',').map((d) => d.trim().toLowerCase()).filter(Boolean).join(', ');
             const normalizedOld = (this.savedConfig.modules.blocked_domains || []).join(', ');
             return normalizedNew !== normalizedOld;
@@ -717,43 +704,34 @@ function dashboardController() {
         canApplyPort() {
             const val = this.draft.vpn.server_port.trim();
             const oldVal = (this.savedConfig.vpn.server_port || '').trim();
-            if (val === '' || val === oldVal || !/^\d+$/.test(val)) {
-                return false;
-            }
+            if (!val || val === oldVal || !/^\d+$/.test(val)) return false;
             const num = Number(val);
             return num >= 1 && num <= 65535;
         },
 
+        /** Toggle Kill Switch or Ad Blocking boolean state. */
         async toggleModule(moduleName) {
-            const newState = !this.savedConfig.modules[moduleName];
-            await this.applyField('bridge', moduleName, newState);
+            await this.applyField('bridge', moduleName, !this.savedConfig.modules[moduleName]);
         },
 
+        /** Trigger an online update of the community DNS sinkhole hosts list. */
         async updateAdblockList() {
             if (this.isBusy) return;
             this.isBusy = true;
-            this.feedbackMessage = 'Updating DNS sinkhole filter list...';
             this.feedbackType = 'is-success';
+            this.feedbackMessage = 'Updating DNS sinkhole filter list...';
+
             try {
-                const response = await fetch("{{ url_for('dashboard.update_adblock_list') }}", {
-                    method: 'POST'
-                });
+                const response = await fetch("{{ url_for('dashboard.update_adblock_list') }}", { method: 'POST' });
                 const data = await response.json();
 
                 if (response.status === 401 && data.redirect) {
                     window.location.href = data.redirect;
                     return;
                 }
-
-                if (!response.ok) {
-                    this.feedbackType = 'is-error';
-                    this.feedbackMessage = data.message || 'Failed to update ad-blocking list.';
-                    return;
-                }
-
-                this.feedbackType = 'is-success';
-                this.feedbackMessage = data.message || 'Ad-blocking list updated.';
-            } catch (err) {
+                this.feedbackType = response.ok ? 'is-success' : 'is-error';
+                this.feedbackMessage = data.message || (response.ok ? 'Ad-blocking list updated.' : 'Failed to update ad-blocking list.');
+            } catch (_) {
                 this.feedbackType = 'is-error';
                 this.feedbackMessage = 'Communication error with bridge backend.';
             } finally {
@@ -761,21 +739,16 @@ function dashboardController() {
             }
         },
 
+        /** Handle drag-and-drop or file picker upload of wg0_server_info.json. */
         async handleVpnFileDrop(event) {
             this.isDraggingVpnFile = false;
-            const files = event.dataTransfer && event.dataTransfer.files;
-            if (!files || files.length === 0) {
-                return;
-            }
-            await this.uploadVpnJsonFile(files[0]);
+            const files = event.dataTransfer?.files;
+            if (files?.length) await this.uploadVpnJsonFile(files[0]);
         },
 
         async handleVpnFileSelect(event) {
-            const files = event.target && event.target.files;
-            if (!files || files.length === 0) {
-                return;
-            }
-            await this.uploadVpnJsonFile(files[0]);
+            const files = event.target?.files;
+            if (files?.length) await this.uploadVpnJsonFile(files[0]);
             event.target.value = '';
         },
 
@@ -783,6 +756,7 @@ function dashboardController() {
             if (this.isBusy) return;
             this.isBusy = true;
             this.feedbackMessage = '';
+
             const formData = new FormData();
             formData.append('file', file);
 
@@ -797,7 +771,6 @@ function dashboardController() {
                     window.location.href = data.redirect;
                     return;
                 }
-
                 if (!response.ok) {
                     this.feedbackType = 'is-error';
                     this.feedbackMessage = data.message || 'Failed to import wg0_server_info.json.';
@@ -808,10 +781,9 @@ function dashboardController() {
                 this.draft.vpn.server_pubkey = '';
                 this.draft.vpn.server_ip = '';
                 this.draft.vpn.server_port = '';
-
                 this.feedbackType = 'is-success';
                 this.feedbackMessage = data.message || 'Imported VPS WireGuard parameters.';
-            } catch (err) {
+            } catch (_) {
                 this.feedbackType = 'is-error';
                 this.feedbackMessage = 'Communication error while importing JSON file.';
             } finally {
@@ -819,21 +791,20 @@ function dashboardController() {
             }
         },
 
+        /** Request a newly generated Curve25519 keypair from the backend daemon. */
         async generateVpnKeys() {
             if (this.isBusy) return;
             this.isBusy = true;
             this.feedbackMessage = '';
+
             try {
-                const response = await fetch("{{ url_for('dashboard.generate_vpn_keys') }}", {
-                    method: 'POST'
-                });
+                const response = await fetch("{{ url_for('dashboard.generate_vpn_keys') }}", { method: 'POST' });
                 const data = await response.json();
 
                 if (response.status === 401 && data.redirect) {
                     window.location.href = data.redirect;
                     return;
                 }
-
                 if (!response.ok) {
                     this.feedbackType = 'is-error';
                     this.feedbackMessage = data.message || 'Failed to generate WireGuard keys.';
@@ -844,7 +815,7 @@ function dashboardController() {
                 this.draft.vpn.private_key = '';
                 this.feedbackType = 'is-success';
                 this.feedbackMessage = data.message || 'Generated WireGuard client keypair.';
-            } catch (err) {
+            } catch (_) {
                 this.feedbackType = 'is-error';
                 this.feedbackMessage = 'Communication error with bridge backend.';
             } finally {
@@ -852,21 +823,21 @@ function dashboardController() {
             }
         },
 
+        /** Copy the derived WireGuard client public key to the clipboard. */
         async copyClientPubkey() {
             const pubkey = this.savedConfig.vpn.client_pubkey;
-            if (!pubkey) {
-                return;
-            }
+            if (!pubkey) return;
             try {
                 await navigator.clipboard.writeText(pubkey);
                 this.feedbackType = 'is-success';
                 this.feedbackMessage = 'Copied Bridge Public Key to clipboard.';
-            } catch (err) {
+            } catch (_) {
                 this.feedbackType = 'is-error';
                 this.feedbackMessage = 'Clipboard access denied by browser.';
             }
         },
 
+        /** Persist a single validated configuration field to /api/config. */
         async applyField(section, field, rawValue) {
             if (this.isBusy) return;
             this.isBusy = true;
@@ -877,20 +848,14 @@ function dashboardController() {
                 const response = await fetch("{{ url_for('dashboard.update_config') }}", {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        section: section,
-                        field: field,
-                        value: payloadValue
-                    })
+                    body: JSON.stringify({ section, field, value: payloadValue })
                 });
-
                 const data = await response.json();
 
                 if (response.status === 401 && data.redirect) {
                     window.location.href = data.redirect;
                     return;
                 }
-
                 if (!response.ok) {
                     this.feedbackType = 'is-error';
                     this.feedbackMessage = data.message || 'Failed to update configuration.';
@@ -914,7 +879,7 @@ function dashboardController() {
 
                 this.feedbackType = 'is-success';
                 this.feedbackMessage = 'Configuration saved.';
-            } catch (err) {
+            } catch (_) {
                 this.feedbackType = 'is-error';
                 this.feedbackMessage = 'Communication error with bridge backend.';
             } finally {
