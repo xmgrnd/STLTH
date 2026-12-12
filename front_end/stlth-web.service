@@ -1,3 +1,7 @@
+# Systemd unit definition for the STLTH web management interface.
+# Starts after stlth-daemon.service so /run/stlth/daemon.sock is ready on boot.
+# Runs under group 'stlth' to permit read/write IPC access to the daemon socket.
+
 [Unit]
 Description=STLTH Network Bridge Web Interface (Gunicorn)
 After=network-online.target stlth-daemon.service
