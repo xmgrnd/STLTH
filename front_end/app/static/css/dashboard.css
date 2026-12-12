@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Dashboard Grid Layout: Full-Width Top Stats Bar & Tall Workspace Panels
+   1. Dashboard Grid Layout
    ========================================================================== */
 
 .dashboard-container.dashboard-grid {
@@ -13,7 +13,6 @@
     box-sizing: border-box;
 }
 
-/* Tall bottom-row rectangles for Topology and Context Menu */
 .dashboard-card.dashboard-main-card {
     min-height: 34rem;
     padding: 1.75rem 2rem;
@@ -22,7 +21,104 @@
 }
 
 /* ==========================================================================
-   Centered Topology Container & T-Junction Node Grid
+   2. Real-Time VPN Tunnel Telemetry Bar
+   ========================================================================== */
+
+.dashboard-card.dashboard-top-card.stats-bar {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1.25rem;
+    min-height: 4.75rem;
+    padding: 0.95rem 1.75rem;
+    background-color: var(--color-white);
+}
+
+.dashboard-card.dashboard-top-card.stats-bar.is-inactive {
+    justify-content: center;
+    background-color: var(--color-l5);
+}
+
+.stats-unavailable-msg {
+    font-size: 0.98rem;
+    font-weight: 600;
+    color: var(--color-l2);
+    text-align: center;
+}
+
+.stats-metrics-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1.15rem;
+    width: 100%;
+}
+
+.stat-metric-box {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.25rem;
+    padding: 0.65rem 1rem;
+    border: 2px solid var(--color-border-dark);
+    border-radius: 12px;
+    box-shadow: var(--color-border-dark) 3px 3px 0 0;
+}
+
+.stat-metric-box.metric-download {
+    background-color: #d8f3dc;
+    border-color: #1b4332;
+    box-shadow: #1b4332 3px 3px 0 0;
+}
+
+.metric-download .stat-metric-label { color: #2d6a4f; }
+.metric-download .stat-metric-value { color: #1b4332; }
+
+.stat-metric-box.metric-upload {
+    background-color: #dbeafe;
+    border-color: #1e3a8a;
+    box-shadow: #1e3a8a 3px 3px 0 0;
+}
+
+.metric-upload .stat-metric-label { color: #1d4ed8; }
+.metric-upload .stat-metric-value { color: #1e3a8a; }
+
+.stat-metric-box.metric-loss {
+    background-color: #fef3c7;
+    border-color: #92400e;
+    box-shadow: #92400e 3px 3px 0 0;
+}
+
+.metric-loss .stat-metric-label { color: #b45309; }
+.metric-loss .stat-metric-value { color: #78350f; }
+
+.stat-metric-box.metric-loss.is-loss-warn {
+    background-color: var(--color-error-bg);
+    border-color: var(--color-error-border);
+    box-shadow: var(--color-error-border) 3px 3px 0 0;
+}
+
+.metric-loss.is-loss-warn .stat-metric-label,
+.metric-loss.is-loss-warn .stat-metric-value {
+    color: var(--color-error-text);
+}
+
+.stat-metric-label {
+    font-size: 0.78rem;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+}
+
+.stat-metric-value {
+    font-size: 1.3rem;
+    font-weight: 800;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+/* ==========================================================================
+   3. Interactive Network Topology Diagram
    ========================================================================== */
 
 .topology-card {
@@ -31,7 +127,6 @@
     position: relative;
 }
 
-/* 5-column x 3-row CSS Grid aligning the 4 SVG nodes and 3 connector lines */
 .topology-canvas {
     display: grid;
     grid-template-columns: minmax(6.25rem, 7.5rem) 3.25rem minmax(6.25rem, 7.5rem) 3.25rem minmax(6.25rem, 7.5rem);
@@ -43,27 +138,11 @@
     margin: auto;
 }
 
-.node-top {
-    grid-column: 3;
-    grid-row: 1;
-}
+.node-top    { grid-column: 3; grid-row: 1; }
+.node-left   { grid-column: 1; grid-row: 3; }
+.node-center { grid-column: 3; grid-row: 3; }
+.node-right  { grid-column: 5; grid-row: 3; }
 
-.node-left {
-    grid-column: 1;
-    grid-row: 3;
-}
-
-.node-center {
-    grid-column: 3;
-    grid-row: 3;
-}
-
-.node-right {
-    grid-column: 5;
-    grid-row: 3;
-}
-
-/* Interactive SVG Node Tile */
 .topology-node {
     width: 100%;
     aspect-ratio: 1 / 1;
@@ -103,7 +182,6 @@
     outline-offset: 2px;
 }
 
-/* Yellow selection highlight applied on click */
 .topology-node.is-selected {
     border-color: #eab308;
     background-color: #fefce8;
@@ -137,7 +215,6 @@
     pointer-events: none;
 }
 
-/* Connector lines between topology nodes */
 .topology-link {
     background-color: var(--color-gray);
     border-radius: 3px;
@@ -160,18 +237,11 @@
     height: 0.45rem;
 }
 
-.link-left {
-    grid-column: 2;
-    grid-row: 3;
-}
-
-.link-right {
-    grid-column: 4;
-    grid-row: 3;
-}
+.link-left  { grid-column: 2; grid-row: 3; }
+.link-right { grid-column: 4; grid-row: 3; }
 
 /* ==========================================================================
-   Context Menu Container with Top-Border "Options" Label & Form Controls
+   4. Context Options Panel & Form Controls
    ========================================================================== */
 
 .context-menu-box {
@@ -184,7 +254,6 @@
     box-shadow: var(--color-border-dark) 4px 4px 0 0;
 }
 
-/* Title badge sitting directly on the top border edge */
 .context-menu-title {
     position: absolute;
     top: 0;
@@ -219,7 +288,6 @@
     font-size: 1.25rem;
     font-weight: 700;
     color: var(--color-l1);
-    letter-spacing: 0.01em;
 }
 
 .context-subtext {
@@ -285,7 +353,6 @@
 .context-select {
     flex: 1;
     min-width: 0;
-    width: 100%;
     padding: 0.6rem 0.8rem;
     font-size: 0.92rem;
     border: 2px solid var(--color-gray);
@@ -307,7 +374,18 @@
     background-color: var(--color-white);
 }
 
-/* Compact inline Apply & Restore buttons placed next to modified fields */
+.context-two-col {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.85rem;
+    width: 100%;
+}
+
+.mono-input {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 0.84rem;
+}
+
 .button-apply,
 .button-restore {
     width: auto;
@@ -328,7 +406,7 @@
 }
 
 /* ==========================================================================
-   VPN Server Drag-and-Drop JSON Importer & Two-Column Grid
+   5. JSON Dropzone, Toggle Switches & Feedback Banners
    ========================================================================== */
 
 .visually-hidden {
@@ -356,7 +434,7 @@
     background-color: var(--color-l5);
     cursor: pointer;
     box-sizing: border-box;
-    transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+    transition: background-color 0.15s ease, transform 0.12s ease;
 }
 
 .vpn-dropzone:hover,
@@ -381,22 +459,6 @@
     font-size: 0.78rem;
     color: var(--color-l2);
 }
-
-.context-two-col {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 0.85rem;
-    width: 100%;
-}
-
-.mono-input {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    font-size: 0.84rem;
-}
-
-/* ==========================================================================
-   Neobrutalist Toggle Switch Controls (Kill Switch & Ad Blocking)
-   ========================================================================== */
 
 .toggle-row {
     display: flex;
@@ -511,122 +573,7 @@
 }
 
 /* ==========================================================================
-   Real-Time VPN Tunnel Network Statistics Bar
-   ========================================================================== */
-
-.dashboard-card.dashboard-top-card.stats-bar {
-    grid-column: 1 / -1;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 1.25rem;
-    min-height: 4.75rem;
-    padding: 0.95rem 1.75rem;
-    background-color: var(--color-white);
-}
-
-.dashboard-card.dashboard-top-card.stats-bar.is-inactive {
-    justify-content: center;
-    background-color: var(--color-l5);
-}
-
-.stats-unavailable-msg {
-    font-size: 0.98rem;
-    font-weight: 600;
-    color: var(--color-l2);
-    text-align: center;
-}
-
-.stats-metrics-grid {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 1.15rem;
-    width: 100%;
-}
-
-.stat-metric-box {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 0.25rem;
-    padding: 0.65rem 1rem;
-    border: 2px solid var(--color-border-dark);
-    border-radius: 12px;
-    box-shadow: var(--color-border-dark) 3px 3px 0 0;
-}
-
-/* Download card: Emerald Mint */
-.stat-metric-box.metric-download {
-    background-color: #d8f3dc;
-    border-color: #1b4332;
-    box-shadow: #1b4332 3px 3px 0 0;
-}
-
-.metric-download .stat-metric-label {
-    color: #2d6a4f;
-}
-
-.metric-download .stat-metric-value {
-    color: #1b4332;
-}
-
-/* Upload card: Sky Cyan */
-.stat-metric-box.metric-upload {
-    background-color: #dbeafe;
-    border-color: #1e3a8a;
-    box-shadow: #1e3a8a 3px 3px 0 0;
-}
-
-.metric-upload .stat-metric-label {
-    color: #1d4ed8;
-}
-
-.metric-upload .stat-metric-value {
-    color: #1e3a8a;
-}
-
-/* Packet Loss card: Warm Amber (transitions to Crimson when loss > 0%) */
-.stat-metric-box.metric-loss {
-    background-color: #fef3c7;
-    border-color: #92400e;
-    box-shadow: #92400e 3px 3px 0 0;
-}
-
-.metric-loss .stat-metric-label {
-    color: #b45309;
-}
-
-.metric-loss .stat-metric-value {
-    color: #78350f;
-}
-
-.stat-metric-box.metric-loss.is-loss-warn {
-    background-color: var(--color-error-bg);
-    border-color: var(--color-error-border);
-    box-shadow: var(--color-error-border) 3px 3px 0 0;
-}
-
-.metric-loss.is-loss-warn .stat-metric-label,
-.metric-loss.is-loss-warn .stat-metric-value {
-    color: var(--color-error-text);
-}
-
-.stat-metric-label {
-    font-size: 0.78rem;
-    font-weight: 800;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-}
-
-.stat-metric-value {
-    font-size: 1.3rem;
-    font-weight: 800;
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-}
-
-/* ==========================================================================
-   Responsive Breakdown for Narrow Viewports
+   6. Responsive Breakpoints
    ========================================================================== */
 
 @media (max-width: 900px) {
