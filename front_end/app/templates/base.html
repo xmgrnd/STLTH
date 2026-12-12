@@ -14,40 +14,45 @@
 <body>
     <!-- Render top Hero navigation bar only for authenticated sessions -->
     {% if session.get('is_authenticated') %}
-    <header class="hero-bar" x-data="{ confirmResetOpen: false }">
+    <header class="hero-bar" x-data="{ confirmResetOpen: false }" @keydown.escape.window="confirmResetOpen = false">
         <!-- Logo -->
         <a href="{{ url_for('dashboard.index') }}" class="hero-logo-link" title="Go to Dashboard">
             <img src="{{ url_for('static', filename='img/logo.png') }}" alt="STLTH Logo" class="hero-logo">
         </a>
 
-        <!--Action buttons - Change Password, Factory Reset, Logout -->
-        <nav class="hero-actions">
+        <!-- Action buttons: Change Password, Reset Settings, Logout -->
+        <nav class="hero-actions" aria-label="Primary navigation">
             <a href="{{ url_for('auth.change_password') }}" class="button button-nav button-secondary">
-                <img src="{{ url_for('static', filename='img/lock.svg') }}" alt="Logout">
+                <img src="{{ url_for('static', filename='img/lock.svg') }}" alt="Change Password">
                 <span>Change Password</span>
             </a>
 
             <button type="button" class="button button-nav button-warn" @click="confirmResetOpen = true">
-                <img src="{{ url_for('static', filename='img/operation.svg') }}" alt="Logout">
-                    <span>Reset Settings</span>
+                <img src="{{ url_for('static', filename='img/operation.svg') }}" alt="Reset Settings">
+                <span>Reset Settings</span>
             </button>
 
-            <!-- Logout-->
             <form method="POST" action="{{ url_for('auth.logout') }}" class="inline-form">
-                <button type="submit" class="button button-nav">            
+                <button type="submit" class="button button-nav">
                     <img src="{{ url_for('static', filename='img/sign-out-alt.svg') }}" alt="Logout">
                     <span>Logout</span>
                 </button>
             </form>
         </nav>
 
-        <!-- onfirmation Modal for Factory Reset -->
-        <div class="modal-backdrop" x-show="confirmResetOpen" x-cloak>
+        <!-- Confirmation Modal for Factory Reset -->
+        <div
+            class="modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="factory-reset-title"
+            x-show="confirmResetOpen"
+            x-cloak>
             <div class="modal-box" @click.outside="confirmResetOpen = false">
-                <h2>Factory Reset Bridge?</h2>
+                <h2 id="factory-reset-title">Factory Reset Bridge?</h2>
                 <p>
                     This action will revert the network bridge to its pre-first-boot state,
-                    wipe current configurations, and require setting a new password.
+                    wipe current configurations, tear down active tunnels, and require setting a new password.
                 </p>
                 <div class="modal-actions">
                     <button type="button" class="button button-nav button-secondary" @click="confirmResetOpen = false">
@@ -71,7 +76,7 @@
 
     <!-- Bottom sticky footer -->
     <footer>
-        <p>&copy; 2026 STLTH Router. All rights reserved.</p>
+        <p>&copy; 2026 STLTH Network Bridge v1.0 &bull; Software Engineering Thesis Project by Maciej Wencel</p>
     </footer>
-</body>
+</body>     
 </html>

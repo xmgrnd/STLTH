@@ -4,6 +4,7 @@
     --color-l2: #40798C;
     --color-pink: #f6a7c5;
     --color-gray: #a8a9a9;
+    --color-footer-text: #6b7280;
     --color-l5: #ebebeb;
     --color-white: #ffffff;
     --color-border-dark: #422800;
@@ -107,8 +108,13 @@ footer {
     border-top: 2px solid var(--color-gray);
     padding-top: 1rem;
     text-align: center;
-    font-size: 0.9rem;
-    color: var(--color-gray);
+    font-size: 0.875rem;
+    font-weight: 500;
+    color: var(--color-footer-text);
+}
+
+footer p {
+    margin: 0;
 }
 
 /* Dashboard Container & Cards */
@@ -257,7 +263,7 @@ div.register-box {
 }
 
 .form-input::placeholder {
-    color: var(--color-gray);
+    color: #7c8288;
     opacity: 1;
 }
 
@@ -266,7 +272,6 @@ div.register-box {
     border-color: var(--color-border-dark);
     background-color: var(--color-white);
 }
-
 
 /* Frameless left-side static key icon */
 .input-icon {
@@ -277,7 +282,6 @@ div.register-box {
     padding: 0;
     object-fit: contain;
     pointer-events: none;
-    /* Converts black SVG vector to match --color-gray (#a8a9a9) */
     filter: brightness(0) saturate(100%) invert(73%) sepia(2%) saturate(75%) hue-rotate(131deg) brightness(91%) contrast(85%);
     transition: filter 0.15s ease;
 }
@@ -289,13 +293,14 @@ div.register-box {
 }
 
 /* Framed right-side interactive checkbox using local SVG icons as background */
+/* Frameless right-side interactive checkbox using local SVG icons as background */
 .show-pass-checkbox {
-    width: 2.6rem;
-    height: 2.6rem;
+    width: 1.75rem;
+    height: 1.75rem;
     flex-shrink: 0;
-    border: 2px solid var(--color-gray);
-    border-radius: 8px;
-    background-color: var(--color-l5);
+    border: none;
+    background-color: transparent;
+    padding: 0;
     box-sizing: border-box;
     appearance: none;
     -webkit-appearance: none;
@@ -304,16 +309,29 @@ div.register-box {
     background-image: url('../img/eye-crossed.svg');
     background-repeat: no-repeat;
     background-position: center;
-    background-size: 1.25rem;
-    transition: background-color 0.1s ease, border-color 0.1s ease;
+    background-size: 1.4rem;
+    filter: brightness(0) saturate(100%) invert(73%) sepia(2%) saturate(75%) hue-rotate(131deg) brightness(91%) contrast(85%);
+    transition: filter 0.15s ease, transform 0.1s ease;
 }
 
-/* Active hold state swapping the SVG icon */
+.show-pass-checkbox:hover {
+    filter: none;
+}
+
+.show-pass-checkbox:focus-visible {
+    outline: 2px solid var(--color-l2);
+    outline-offset: 2px;
+    border-radius: 4px;
+}
+
+/* Active hold state swapping the SVG icon without adding a box border */
 .show-pass-checkbox:checked,
 .show-pass-checkbox:active {
-    border-color: var(--color-border-dark);
-    background-color: var(--color-pink);
+    border: none;
+    background-color: transparent;
     background-image: url('../img/eye.svg');
+    filter: none;
+    transform: scale(0.95);
 }
 
 .button {
@@ -341,6 +359,11 @@ div.register-box {
 
 .button:hover {
     background-color: var(--color-white);
+}
+
+.button:focus-visible {
+    outline: 3px solid var(--color-l2);
+    outline-offset: 2px;
 }
 
 .button:active {
@@ -381,6 +404,7 @@ div.register-box {
     position: fixed;
     inset: 0;
     background-color: rgba(11, 32, 39, 0.65);
+    backdrop-filter: blur(2px);
     display: flex;
     justify-content: center;
     align-items: center;
@@ -410,7 +434,7 @@ div.register-box {
 .modal-box p {
     margin: 0;
     font-size: 0.9rem;
-    line-height: 1.4;
+    line-height: 1.45;
     color: var(--color-l1);
 }
 
@@ -423,21 +447,21 @@ div.register-box {
 
 /* Buttons in hero */
 .button-nav {
-    display: inline-flex;             
-    align-items: center;              
-    justify-content: center;          
-    gap: 0.5rem;                      
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
     width: auto;
     margin-top: 0;
     font-size: 0.9rem;
-    line-height: normal;              
-    padding: 0.5rem 1rem;             
+    line-height: normal;
+    padding: 0.5rem 1rem;
     box-sizing: border-box;
 }
 
 .button-nav img {
-    width: 1.1rem;                    
-    height: 1.1rem;                   
-    flex-shrink: 0;                   
-    pointer-events: none;             
+    width: 1.1rem;
+    height: 1.1rem;
+    flex-shrink: 0;
+    pointer-events: none;
 }
