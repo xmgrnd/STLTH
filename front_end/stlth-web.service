@@ -1,0 +1,16 @@
+[Unit]
+Description=STLTH Network Bridge Web Interface (Gunicorn)
+After=network-online.target stlth-daemon.service
+Wants=network-online.target stlth-daemon.service
+
+[Service]
+Type=simple
+User=xmgrnd
+Group=stlth
+WorkingDirectory=/home/xmgrnd/repos/STLTH/front_end
+ExecStart=/home/xmgrnd/repos/STLTH/front_end/start.sh
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
