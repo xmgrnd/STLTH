@@ -14,7 +14,7 @@ Group=stlth
 RuntimeDirectory=stlth
 RuntimeDirectoryMode=0750
 StateDirectory=stlth
-StateDirectoryMode=0700
+StateDirectoryMode=0711
 Environment=STLTH_BRIDGE_CONFIG=/home/xmgrnd/repos/STLTH/front_end/instance/bridge_config.json
 ExecStart=/usr/bin/python3 /opt/stlth/daemon/stlth_daemon.py
 Restart=on-failure

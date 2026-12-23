@@ -116,6 +116,15 @@ def _run_cmd(cmd: list, check: bool = True, input_data: str = None, timeout: flo
     )
 
 
+def _ensure_state_dir() -> None:
+    """
+    Ensure STATE_DIR exists with mode 0711 so unprivileged dnsmasq (nobody)
+    can traverse it to read adblock.hosts without being able to list the directory.
+    """
+    os.makedirs(STATE_DIR, mode=0o711, exist_ok=True)
+    os.chmod(STATE_DIR, 0o711)
+
+
 def read_sysfs_attr(iface: str, attr: str) -> str:
     """Read a single network interface attribute from /sys/class/net/<iface>/<attr>."""
     path = os.path.join('/sys/class/net', iface, attr)
@@ -164,7 +173,7 @@ def load_factory_macs() -> dict:
 
 def save_factory_mac(iface: str, mac: str) -> None:
     """Record an interface's original hardware MAC address if not already stored."""
-    os.makedirs(STATE_DIR, exist_ok=True)
+    _ensure_state_dir()
     store = load_factory_macs()
     if iface not in store:
         store[iface] = mac.lower()
@@ -357,22 +366,34 @@ def get_vpn_tunnel_stats() -> dict:
 # ==============================================================================
 
 def ensure_adblock_list() -> str:
-    """Ensure a valid hosts-format blocklist exists on disk for dnsmasq addn-hosts."""
-    os.makedirs(STATE_DIR, exist_ok=True)
+    """Ensure a valid, world-readable hosts-format blocklist exists for dnsmasq addn-hosts."""
+    _ensure_state_dir()
     if not os.path.exists(ADBLOCK_LIST_PATH) or os.path.getsize(ADBLOCK_LIST_PATH) == 0:
         with open(ADBLOCK_LIST_PATH, 'w', encoding='utf-8') as af:
             for domain in DEFAULT_ADBLOCK_DOMAINS:
                 af.write(f'0.0.0.0 {domain}\n')
-        os.chmod(ADBLOCK_LIST_PATH, 0o644)
+    os.chmod(ADBLOCK_LIST_PATH, 0o644)
     return ADBLOCK_LIST_PATH
+
+
+def reload_bridge_dnsmasq() -> None:
+    """Send SIGHUP to the active dnsmasq process so it reloads addn-hosts in place."""
+    if not os.path.exists(DNSMASQ_PID_PATH):
+        return
+    try:
+        with open(DNSMASQ_PID_PATH, 'r', encoding='utf-8') as pf:
+            pid = int(pf.read().strip())
+        os.kill(pid, signal.SIGHUP)
+    except (OSError, ValueError):
+        pass
 
 
 def update_adblock_blocklist() -> dict:
     """
     Download StevenBlack's unified hosts blocklist, validate every domain against
-    DOMAIN_REGEX, and atomically replace adblock.hosts for O(1) dnsmasq lookup.
+    DOMAIN_REGEX, atomically replace adblock.hosts, and reload dnsmasq.
     """
-    os.makedirs(STATE_DIR, exist_ok=True)
+    _ensure_state_dir()
     req = urllib.request.Request(
         ADBLOCK_SOURCE_URL,
         headers={'User-Agent': 'STLTH-Bridge-DNS-Sinkhole/1.0'}
@@ -417,21 +438,35 @@ def update_adblock_blocklist() -> dict:
             os.remove(temp_path)
         raise
 
+    reload_bridge_dnsmasq()
     logger.info('Updated DNS sinkhole hosts list with %d rules.', len(compiled_rules))
     return {'status': 'ok', 'rules_count': len(compiled_rules)}
 
 
 def stop_bridge_dhcp_dns() -> None:
-    """Stop the bridge-managed dnsmasq daemon if currently running."""
+    """Stop the bridge-managed dnsmasq daemon and wait briefly for port 53 release."""
     if os.path.exists(DNSMASQ_PID_PATH):
+        pid = None
         try:
             with open(DNSMASQ_PID_PATH, 'r', encoding='utf-8') as pf:
                 pid = int(pf.read().strip())
             os.kill(pid, signal.SIGTERM)
         except (OSError, ValueError):
-            pass
+            pid = None
+
+        if pid is not None:
+            for _ in range(20):
+                try:
+                    os.kill(pid, 0)
+                    time.sleep(0.05)
+                except OSError:
+                    break
+
         if os.path.exists(DNSMASQ_PID_PATH):
-            os.remove(DNSMASQ_PID_PATH)
+            try:
+                os.remove(DNSMASQ_PID_PATH)
+            except OSError:
+                pass
 
 
 def start_bridge_dhcp_dns(
@@ -463,6 +498,8 @@ def start_bridge_dhcp_dns(
         'domain-needed',
         'bogus-priv',
         'no-resolv',
+        # Drop AAAA (IPv6) records since IPv6 forwarding is blocked on the bridge
+        'filter-AAAA',
         'cache-size=2048',
         f'address=/{BRIDGE_LOCAL_HOSTNAME}/{BRIDGE_LAN_IP}',
         f'dhcp-range={BRIDGE_DHCP_RANGE}',
